@@ -124,3 +124,103 @@ def test_successful_notification_is_not_sent_twice():
     assert service.send_notification(SimpleNamespace(id=1), SimpleNamespace(id=2)) is existing
     service._send_email.assert_not_called()
     db.add.assert_not_called()
+
+
+# ---------------------------------------------------------------- SMTP 真实发送路径测试
+
+def test_smtp_send_builds_correct_email_message():
+    """验证 _send_email 构造的邮件包含正确的主题、发件人、收件人和正文。"""
+    from unittest.mock import MagicMock, patch
+    from app.core.config import Settings
+    from app.services.tools import ToolOrchestrationService
+
+    settings = Settings(
+        _env_file=None,
+        alert_email_delivery_mode="smtp",
+        smtp_host="smtp.test.local",
+        smtp_port=587,
+        smtp_username="user@test.local",
+        smtp_password="pass123",
+        smtp_use_tls=True,
+        smtp_use_ssl=False,
+        alert_email_from="oncall@test.local",
+        alert_email_to="team@test.local",
+        alert_email_subject_prefix="[TEST]",
+    )
+    db = Mock()
+    service = ToolOrchestrationService(db, settings)
+
+    alert = SimpleNamespace(id=42, title="测试告警", severity="P0", alert_type="PROBLEM", status="firing")
+    incident = SimpleNamespace(id=7, summary="摘要内容", impact="影响范围", runbook_hint="处置建议")
+
+    captured = {}
+    mock_server = MagicMock()
+    mock_server.__enter__ = Mock(return_value=mock_server)
+    mock_server.__exit__ = Mock(return_value=False)
+
+    with patch("app.services.tools.smtplib.SMTP", return_value=mock_server):
+        service._send_email(alert, incident)
+
+    # 验证 login + send_message 被调用
+    mock_server.ehlo.assert_called()
+    mock_server.starttls.assert_called_once()
+    mock_server.login.assert_called_once_with("user@test.local", "pass123")
+    mock_server.send_message.assert_called_once()
+
+    # 检查邮件内容
+    msg = mock_server.send_message.call_args[0][0]
+    assert "[TEST]" in msg["Subject"]
+    assert msg["From"] == "oncall@test.local"
+    assert msg["To"] == "team@test.local"
+    body = msg.get_content()
+    assert "测试告警" in body
+    assert "摘要内容" in body
+    assert "处置建议" in body
+
+
+def test_smtp_ssl_mode_uses_smtp_ssl():
+    """SSL 模式应使用 SMTP_SSL 而非 SMTP+STARTTLS。"""
+    from unittest.mock import MagicMock, patch
+    from app.core.config import Settings
+    from app.services.tools import ToolOrchestrationService
+
+    settings = Settings(
+        _env_file=None,
+        smtp_host="smtp.test.local",
+        smtp_port=465,
+        smtp_username="",
+        smtp_password="",
+        smtp_use_tls=False,
+        smtp_use_ssl=True,
+        alert_email_from="oncall@test.local",
+        alert_email_to="team@test.local",
+    )
+    db = Mock()
+    service = ToolOrchestrationService(db, settings)
+
+    alert = SimpleNamespace(id=1, title="SSL告警", severity="P1", alert_type="PROBLEM", status="firing")
+    incident = SimpleNamespace(id=1, summary="s", impact="i", runbook_hint="r")
+
+    mock_server = MagicMock()
+    mock_server.__enter__ = Mock(return_value=mock_server)
+    mock_server.__exit__ = Mock(return_value=False)
+
+    with patch("app.services.tools.smtplib.SMTP_SSL", return_value=mock_server) as ssl_cls:
+        service._send_email(alert, incident)
+
+    ssl_cls.assert_called_once()
+    mock_server.starttls.assert_not_called()
+    mock_server.send_message.assert_called_once()
+
+
+def test_missing_email_config_returns_all_gaps():
+    """缺少多项配置时应全部列出。"""
+    from app.core.config import Settings
+    from app.services.tools import ToolOrchestrationService
+
+    settings = Settings(_env_file=None, smtp_host="", alert_email_from="", smtp_username="", alert_email_to="")
+    service = ToolOrchestrationService(Mock(), settings)
+    missing = service._missing_email_config()
+    assert "SMTP_HOST" in missing
+    assert any("FROM" in m or "USERNAME" in m for m in missing)
+    assert "ALERT_EMAIL_TO" in missing

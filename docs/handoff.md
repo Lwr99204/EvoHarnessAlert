@@ -66,7 +66,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
-| 1 | Docker Compose 集成验收 | ⬜ | docker-compose.yml |
+| 1 | Docker Compose 集成验收 | ✅ 完成 | Dockerfile HEALTHCHECK + compose Redis healthcheck + harness 套件（8/8 PASS） |
 | 2 | SMTP 通知真实发送 | ⬜ | alerting.py |
 | 3 | Prometheus metrics 端点 | ⬜ | routes.py |
 | 4 | 多租户 tenant_id 隔离 | ⬜ | entities.py + 全链路 |
