@@ -48,7 +48,29 @@ class ReportService:
     def agent_run_traces(self) -> list[AgentRunTraceResponse]:
         # 查询最近 100 条 Agent 运行轨迹（按创建时间倒序）
         rows = self.db.query(AgentRunTrace).order_by(AgentRunTrace.created_at.desc()).limit(100).all()
-        return [AgentRunTraceResponse(id=row.id, alertId=row.alert_id, incidentId=row.incident_id, severity=row.severity, alertType=row.alert_type, originalPayload=loads(row.original_payload_json, {}), agentSteps=loads(row.agent_steps_json, []), retrievedKnowledge=loads(row.retrieved_knowledge_json, []), assessment=loads(row.assessment_json, {}), createdAt=row.created_at) for row in rows]
+        results = []
+        for row in rows:
+            assessment = loads(row.assessment_json, {})
+            # 阶段2-3：从 assessment 中提取结构化字段到 DTO 顶层
+            results.append(AgentRunTraceResponse(
+                id=row.id,
+                alertId=row.alert_id,
+                incidentId=row.incident_id,
+                severity=row.severity,
+                alertType=row.alert_type,
+                originalPayload=loads(row.original_payload_json, {}),
+                agentSteps=loads(row.agent_steps_json, []),
+                retrievedKnowledge=loads(row.retrieved_knowledge_json, []),
+                assessment=assessment,
+                createdAt=row.created_at,
+                intent=assessment.get("intent", ""),
+                riskLevel=assessment.get("riskLevel", ""),
+                memoryBrief=assessment.get("memoryBrief", ""),
+                collaborationSummary=assessment.get("collaborationSummary", {}),
+                safetyReview=assessment.get("safetyReview", {}),
+                responseContent=assessment.get("responseContent", ""),
+            ))
+        return results
 
     def tool_audits(self) -> list[ToolAuditResponse]:
         # 查询最近 100 条工具审计记录（按创建时间倒序）

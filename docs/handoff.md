@@ -49,7 +49,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
 | 1 | ContextAgent 记忆压缩与 Redis 回填 | ✅ 完成 | event_driven_runtime.py + harness.py + test_memory.py |
-| 2 | SafetyAgent 高风险动作门控 | ⬜ | coordinator.py |
+| 2 | SafetyAgent 高风险动作门控 | ✅ 完成 | coordinator.py + test_coordinator_gates.py |
 | 3 | AgentRunTrace 结构化输出 | ⬜ | alerting.py |
 | 4 | SSE 流式对话入口 `/api/chat/stream` | ⬜ | chat.py + routes.py |
 

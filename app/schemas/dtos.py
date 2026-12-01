@@ -171,6 +171,13 @@ class AgentRunTraceResponse(BaseModel):
     retrievedKnowledge: list[dict[str, Any]]
     assessment: dict[str, Any]
     createdAt: datetime
+    # 阶段2-3：结构化输出增强字段
+    intent: str = ""                              # ALERT / CHAT
+    riskLevel: str = ""                           # HIGH / MEDIUM / LOW
+    memoryBrief: str = ""                         # 记忆摘要（压缩后的近期对话）
+    collaborationSummary: dict[str, Any] = {}     # 协作概览（轮数/任务数/产物数/事件数）
+    safetyReview: dict[str, Any] = {}             # 安全审查结果快照
+    responseContent: str = ""                     # 最终采纳的回复内容
 
 
 class ToolAuditResponse(BaseModel):

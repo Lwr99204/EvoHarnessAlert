@@ -42,9 +42,25 @@ class AgentTraceService:
         - alert 给定时（webhook 主链路）：从告警实体取严重级别/类型/原始 payload；
         - alert 为 None 时（对话式排障）：用调用方传入的 severity/alert_type 兜底，
           alert_id 记 0 表示"无告警上下文的问答轮次"。
+
+        阶段2-3：结构化输出增强——将 intent/riskLevel/memoryBrief/协作概览/
+        安全审查快照/最终回复内容提取到 assessment_json 中独立字段，
+        使前端和审计可直接读取而无需解析嵌套 JSON。
         """
         severity = severity or (alert.severity if alert is not None else "UNKNOWN")
         alert_type = alert_type or (alert.alert_type if alert is not None else "PROBLEM")
+
+        # 阶段2-3：提取结构化字段写入 assessment
+        structured_assessment = dict(agent_run.assessment or {})
+        structured_assessment["intent"] = agent_run.intent
+        structured_assessment["riskLevel"] = agent_run.risk_level
+        structured_assessment["memoryBrief"] = agent_run.memory_brief
+        structured_assessment["collaborationSummary"] = _collaboration_summary(agent_run)
+        structured_assessment["safetyReview"] = _extract_safety_review(agent_run)
+        structured_assessment["responseContent"] = (
+            agent_run.response_messages[0].content if agent_run.response_messages else ""
+        )
+
         trace = AgentRunTrace(
             alert_id=alert.id if alert is not None else 0,
             incident_id=incident_id,
@@ -53,7 +69,7 @@ class AgentTraceService:
             original_payload_json=_json(alert.raw_payload_json if alert is not None else {}),
             agent_steps_json=_json(_agent_steps_with_collaboration(agent_run)),
             retrieved_knowledge_json=_json(agent_run.retrieved_knowledge),
-            assessment_json=_json(agent_run.assessment or {}),
+            assessment_json=_json(structured_assessment),
         )
         self.db.add(trace)
         self.db.commit()
@@ -125,3 +141,52 @@ def _to_jsonable(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _to_jsonable(item) for key, item in value.items()}
     return value
+
+
+def _collaboration_summary(agent_run: AgentRunResult) -> dict[str, Any]:
+    """从协作记录中提取概览统计，供前端/审计快速了解本轮协作规模。"""
+    events = agent_run.collaboration_events
+    tasks = agent_run.collaboration_tasks
+    artifacts = agent_run.collaboration_artifacts
+
+    # 统计轮数（ROUND_STARTED 事件数）
+    rounds = sum(1 for e in events if getattr(e.type, "value", e.type) == "ROUND_STARTED")
+    # 统计各状态任务数
+    task_status_counts: dict[str, int] = {}
+    for t in tasks:
+        status = getattr(t.status, "value", str(t.status))
+        task_status_counts[status] = task_status_counts.get(status, 0) + 1
+    # 统计各类型产物数
+    artifact_kind_counts: dict[str, int] = {}
+    for a in artifacts:
+        kind = getattr(a, "kind", "")
+        artifact_kind_counts[kind] = artifact_kind_counts.get(kind, 0) + 1
+    # 是否有最终采纳
+    has_final = any(
+        getattr(e.type, "value", e.type) == "FINAL_ACCEPTED" for e in events
+    )
+
+    return {
+        "rounds": rounds,
+        "totalTasks": len(tasks),
+        "taskStatusCounts": task_status_counts,
+        "totalArtifacts": len(artifacts),
+        "artifactKindCounts": artifact_kind_counts,
+        "totalEvents": len(events),
+        "hasFinalAcceptance": has_final,
+    }
+
+
+def _extract_safety_review(agent_run: AgentRunResult) -> dict[str, Any]:
+    """从协作产物中提取 safety_review 快照。"""
+    for artifact in reversed(agent_run.collaboration_artifacts):
+        if getattr(artifact, "kind", "") == "safety_review":
+            payload = getattr(artifact, "payload", {})
+            return {
+                "approved": payload.get("approved", False),
+                "reason": payload.get("reason", ""),
+                "blockedActions": payload.get("blockedActions", []),
+                "riskSignals": payload.get("riskSignals", []),
+                "confidence": getattr(artifact, "confidence", 0.0),
+            }
+    return {}

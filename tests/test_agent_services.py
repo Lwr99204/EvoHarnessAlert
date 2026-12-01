@@ -136,6 +136,52 @@ def test_agent_trace_service_saves_chat_turn_without_alert(db, settings):
     assert db.query(AgentRunTrace).count() == 1
 
 
+# ---------------------------------------------------------------- 阶段2-3：AgentRunTrace 结构化输出
+
+def test_trace_structured_output_contains_intent_and_collaboration_summary(db, settings):
+    """save_run 应将 intent/riskLevel/collaborationSummary/safetyReview/responseContent 写入 assessment_json。"""
+    import json
+    from app.agents.factory import create_agent_runtime
+    from app.services.trace import AgentTraceService
+
+    agent_run = create_agent_runtime(settings).run("P1 告警：订单服务超时", session_id="trace-struct-1")
+    trace = AgentTraceService(db).save_run(alert=None, incident_id=None, agent_run=agent_run, severity="P1", alert_type="PROBLEM")
+
+    assessment = json.loads(trace.assessment_json)
+    # intent 和 riskLevel 必须存在且非空
+    assert assessment.get("intent") == "ALERT"
+    assert assessment.get("riskLevel") in {"HIGH", "MEDIUM", "LOW"}
+    # collaborationSummary 应包含统计字段
+    collab = assessment.get("collaborationSummary", {})
+    assert "rounds" in collab
+    assert "totalTasks" in collab
+    assert "totalArtifacts" in collab
+    assert "hasFinalAcceptance" in collab
+    assert collab["hasFinalAcceptance"] is True
+    # safetyReview 应包含审查结果
+    safety = assessment.get("safetyReview", {})
+    assert "approved" in safety
+    assert safety["approved"] is True  # 正常回复应通过审查
+    # responseContent 应非空
+    assert len(assessment.get("responseContent", "")) > 0
+
+
+def test_trace_structured_output_for_chat_intent(db, settings):
+    """CHAT 意图的轨迹也应包含完整结构化字段。"""
+    import json
+    from app.agents.factory import create_agent_runtime
+    from app.services.trace import AgentTraceService
+
+    agent_run = create_agent_runtime(settings).run("你好，这个系统怎么用？", session_id="trace-chat-1")
+    trace = AgentTraceService(db).save_run(alert=None, incident_id=None, agent_run=agent_run, severity="UNKNOWN", alert_type="PROBLEM")
+
+    assessment = json.loads(trace.assessment_json)
+    assert assessment.get("intent") == "CHAT"
+    assert assessment.get("riskLevel") == "LOW"
+    assert "collaborationSummary" in assessment
+    assert "不会触发 RAG" in assessment.get("responseContent", "")
+
+
 # ---------------------------------------------------------------- 对话式排障 Harness
 
 def test_alert_agent_harness_runs_turn_and_persists_trace(db, settings):
