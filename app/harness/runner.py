@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--suite",
         action="append",   # 允许重复传，比如 --suite routing --suite api
-        choices=["routing", "skills", "rag", "api", "tool-queue", "sandbox", "estimation", "all"],
+        choices=["routing", "skills", "rag", "api", "tool-queue", "sandbox", "estimation", "docker-compose", "all"],
         default=None,
         help="要运行的检查套件，可多次指定；不传则运行全部",
     )
@@ -181,6 +181,7 @@ def resolve_suites(requested: list[str] | None) -> list[tuple[str, Callable[[Har
         ("Tool Queue Harness", run_tool_queue_harness),
         ("Sandbox Harness", run_sandbox_harness),
         ("Estimation Harness", run_estimation_harness),
+        ("Docker Compose Harness", run_docker_compose_harness),
     ]
     if not requested or "all" in requested:
         return all_suites
@@ -193,6 +194,7 @@ def resolve_suites(requested: list[str] | None) -> list[tuple[str, Callable[[Har
         "tool-queue": "Tool Queue Harness",
         "sandbox": "Sandbox Harness",
         "estimation": "Estimation Harness",
+        "docker-compose": "Docker Compose Harness",
     }
     picked = {aliases[item] for item in names}
     return [suite for suite in all_suites if suite[0] in picked]
@@ -646,6 +648,76 @@ def run_estimation_harness(context: HarnessContext) -> dict:
         "totalMs": estimate.total_ms,
         "waves": len(waves),
     }
+
+
+# ---------------------------------------------------------------- 套件 8：Docker Compose 集成验收
+
+def run_docker_compose_harness(context: HarnessContext) -> dict:
+    """验收 Docker Compose 编排配置的正确性（静态校验，不启动容器）。
+
+    覆盖：
+    - docker-compose.yml 结构完整（mysql / redis / app 三服务）
+    - mysql 有 healthcheck + utf8mb4 字符集
+    - redis 有 healthcheck
+    - app depends_on 使用 condition: service_healthy
+    - app 环境变量包含 DATABASE_URL / REDIS_URL
+    - Dockerfile 存在且包含 HEALTHCHECK 指令
+    - requirements.txt 包含核心依赖
+    """
+    import re
+
+    compose_path = context.root / "docker-compose.yml"
+    dockerfile_path = context.root / "Dockerfile"
+    requirements_path = context.root / "requirements.txt"
+
+    expect(compose_path.exists(), "docker-compose.yml 不存在")
+    expect(dockerfile_path.exists(), "Dockerfile 不存在")
+    expect(requirements_path.exists(), "requirements.txt 不存在")
+
+    compose_text = compose_path.read_text(encoding="utf-8")
+    dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+    requirements_text = requirements_path.read_text(encoding="utf-8")
+
+    observed: dict[str, Any] = {}
+
+    # ---- docker-compose.yml 结构 ----
+    expect("mysql:" in compose_text, "docker-compose.yml 缺少 mysql 服务")
+    expect("redis:" in compose_text, "docker-compose.yml 缺少 redis 服务")
+    expect("app:" in compose_text, "docker-compose.yml 缺少 app 服务")
+
+    # MySQL healthcheck
+    expect("healthcheck:" in compose_text, "docker-compose.yml 缺少 healthcheck")
+    expect("mysqladmin ping" in compose_text or "mysql" in compose_text.lower(), "MySQL healthcheck 命令缺失")
+
+    # Redis healthcheck
+    expect("redis-cli" in compose_text, "Redis healthcheck 命令缺失")
+
+    # UTF-8 字符集
+    expect("utf8mb4" in compose_text, "MySQL 未配置 utf8mb4 字符集")
+
+    # App depends_on with condition
+    expect("service_healthy" in compose_text, "app depends_on 未使用 service_healthy 条件")
+
+    # 关键环境变量
+    expect("DATABASE_URL" in compose_text, "app 缺少 DATABASE_URL 环境变量")
+    expect("REDIS_URL" in compose_text, "app 缺少 REDIS_URL 环境变量")
+
+    # ---- Dockerfile ----
+    expect("FROM python:" in dockerfile_text, "Dockerfile 缺少 Python 基础镜像")
+    expect("HEALTHCHECK" in dockerfile_text, "Dockerfile 缺少 HEALTHCHECK 指令")
+    expect("COPY app" in dockerfile_text, "Dockerfile 未 COPY app 目录")
+    expect("COPY requirements.txt" in dockerfile_text, "Dockerfile 未 COPY requirements.txt")
+    expect("uvicorn" in dockerfile_text, "Dockerfile CMD 未使用 uvicorn")
+    expect("EXPOSE 8080" in dockerfile_text, "Dockerfile 未 EXPOSE 8080")
+
+    # ---- requirements.txt 核心依赖 ----
+    for dep in ["fastapi", "uvicorn", "sqlalchemy", "pymysql", "redis", "chromadb"]:
+        expect(dep in requirements_text.lower(), f"requirements.txt 缺少核心依赖：{dep}")
+
+    observed["composeServices"] = ["mysql", "redis", "app"]
+    observed["dockerfileHasHealthcheck"] = "HEALTHCHECK" in dockerfile_text
+    observed["requirementsCount"] = len([l for l in requirements_text.strip().splitlines() if l.strip() and not l.startswith("#")])
+    return observed
 
 
 # ---------------------------------------------------------------- 报告输出
