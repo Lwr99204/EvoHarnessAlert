@@ -169,3 +169,66 @@ def test_summarize_history_for_memory_is_deterministic_and_bounded():
     assert "secret" not in summary
     assert "近期关注" in summary
     assert "已给建议" in summary
+
+
+# ---------------------------------------------------------------- 阶段2-1：runtime 记忆集成
+
+def test_runtime_loads_memory_and_injects_into_board_metadata():
+    """runtime.run() 应从 Redis 加载近期记忆并注入黑板根任务 metadata。"""
+    from unittest.mock import patch, MagicMock
+    from app.agents.factory import create_agent_runtime
+    from app.core.config import Settings
+    from app.services.memory import ShortTermMessage
+
+    fake_messages = [
+        ShortTermMessage(role="user", content="之前讨论过 coupon-service 超时", created_at="2026-12-01T10:00:00"),
+        ShortTermMessage(role="assistant", content="建议检查连接池配置", created_at="2026-12-01T10:01:00"),
+    ]
+
+    mock_store = MagicMock()
+    mock_store.load_recent.return_value = fake_messages
+    mock_store.append.return_value = None
+
+    settings = Settings(_env_file=None)
+    with patch("app.agents.event_driven_runtime.RedisShortTermMemoryStore", return_value=mock_store):
+        runtime = create_agent_runtime(settings=settings)
+        result = runtime.run(
+            "P1 告警：coupon-service 再次超时",
+            session_id="sess-mem-1",
+            owner="admin",
+        )
+
+    # memory_brief 应非空（从 fake_messages 压缩而来）
+    assert result.memory_brief != "", "memory_brief 应从 Redis 记忆压缩生成"
+    assert "coupon-service" in result.memory_brief
+    # 步骤中应有记忆加载步骤
+    step_actions = [s.action for s in result.steps]
+    assert any("Redis" in a or "记忆" in a for a in step_actions), f"步骤应包含记忆加载: {step_actions}"
+    # 用户消息应回填到 Redis
+    mock_store.append.assert_called_once_with("admin", "sess-mem-1", "user", "P1 告警：coupon-service 再次超时")
+
+
+def test_runtime_degrades_gracefully_when_redis_unavailable():
+    """Redis 不可用时 runtime 应静默降级，不影响正常研判流程。"""
+    from unittest.mock import patch, MagicMock
+    from app.agents.factory import create_agent_runtime
+    from app.core.config import Settings
+    from redis.exceptions import RedisError
+
+    mock_store = MagicMock()
+    mock_store.load_recent.side_effect = RedisError("connection refused")
+    mock_store.append.side_effect = RedisError("connection refused")
+
+    settings = Settings(_env_file=None)
+    with patch("app.agents.event_driven_runtime.RedisShortTermMemoryStore", return_value=mock_store):
+        runtime = create_agent_runtime(settings=settings)
+        result = runtime.run(
+            "P2 告警：订单服务响应慢",
+            session_id="sess-fail-1",
+            owner="viewer",
+        )
+
+    # 即使 Redis 挂了，研判结果仍应正常返回
+    assert result.intent == "ALERT"
+    assert result.memory_brief == ""  # 无记忆时 brief 为空
+    assert result.response_messages  # 仍有回复

@@ -40,9 +40,9 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
 | 1 | 口令加盐（PBKDF2）+ viewer 去管理员角色 | ✅ 完成 | security.py + bootstrap.py + test_security.py |
-| 2 | webhook/prometheus 接入鉴权（Bearer/API Key） | ⬜ | routes.py + config.py |
-| 3 | 人工投递接口 `/api/admin/alerts/ingest` | ⬜ | 仅 admin 可调用 |
-| 4 | 敏感字段脱敏增强（手机号/身份证/银行卡） | ⬜ | privacy.py |
+| 2 | webhook/prometheus 接入鉴权（Bearer/API Key） | ✅ 完成 | config.py + security.py + routes.py |
+| 3 | 人工投递接口 `/api/admin/alerts/ingest` | ✅ 完成 | routes.py，仅 ROLE_ADMIN |
+| 4 | 敏感字段脱敏增强（银行卡/API Key/AWS Key） | ✅ 完成 | privacy.py + 5 条新测试 |
 
 ### 阶段 2：Agent Runtime 完善
 

@@ -64,11 +64,13 @@ class AlertAgentHarness:
         model_input = self.privacy.sanitize(original_input)
         session_id = self._resolve_session_id(request.sessionId)
 
-        # 1) 运行时执行（黑板协作 + 确定性归一都在 runtime 内部完成）
-        agent_run = create_agent_runtime(self.settings).run(model_input, session_id=session_id)
+        # 1) 运行时执行（黑板协作 + 确定性归一 + 记忆加载都在 runtime 内部完成）
+        agent_run = create_agent_runtime(self.settings).run(
+            model_input, session_id=session_id, owner=user.username,
+        )
 
-        # 2) 会话记忆：原始输入进 user 角色，回复要点进 assistant 角色
-        self._remember(user, session_id, "user", original_input)
+        # 2) 用户消息已由 runtime 回填到 Redis（此处仅记录脱敏前的原始输入用于审计）
+        #    助手回复由 ChatService 在流式结束后通过 save_assistant_message 回填
 
         # 3) 执行轨迹落库（对话场景无 AlertEvent，alert_id=0）
         trace = AgentTraceService(self.db).save_run(

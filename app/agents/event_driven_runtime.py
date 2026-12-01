@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.core.enums import AlertType, Severity
 from app.schemas.dtos import AiMessage
 from app.services.alerting import normalize_alert_type, normalize_severity
+from app.services.memory import RedisShortTermMemoryStore, compact_history_for_prompt
 from app.services.privacy import PrivacySanitizer
 
 
@@ -20,6 +21,7 @@ class EventDrivenAgentRuntimeService:
         self.settings = settings or get_settings()  # 全局配置
         self.sanitizer = PrivacySanitizer()      # 输入脱敏器
         self.coordinator = EventDrivenCoordinator(self.settings)  # 协调器
+        self.memory_store = RedisShortTermMemoryStore(self.settings)  # Redis 短期记忆
 
     def run(
         self,
@@ -27,6 +29,7 @@ class EventDrivenAgentRuntimeService:
         *,
         user_id: int | None = None,
         session_id: str = "",
+        owner: str = "",
         labels: dict[str, Any] | None = None,
         annotations: dict[str, Any] | None = None,
     ) -> AgentRunResult:
@@ -38,20 +41,53 @@ class EventDrivenAgentRuntimeService:
         alert_type = normalize_alert_type(labels.get("alert_type") or labels.get("type") or annotations.get("alert_type") or _guess_alert_type(model_input))  # 归一告警类型
         intent = "ALERT" if explicit_priority or _looks_like_alert(model_input) else "CHAT"  # 判定意图
         risk_level = _risk_from_priority(priority)  # 由优先级推风险
+
+        # 阶段2-1：从 Redis 加载近期记忆并压缩后注入黑板 metadata
+        memory_brief = ""
+        recent_messages = []
+        if session_id and owner:
+            try:
+                recent_messages = self.memory_store.load_recent(owner, session_id)
+            except Exception:
+                recent_messages = []  # Redis 不可用时静默降级
+            if recent_messages:
+                compressed = compact_history_for_prompt(recent_messages, current_input=model_input)
+                memory_brief = "\n".join(
+                    f"[{m['role']}] {m['content']}" for m in compressed if m.get("role") != "system"
+                )[:500]  # 截断防止过长
+
         board = self._new_board(user_id, session_id, user_input, model_input, intent, priority, alert_type)  # 建黑板
+        # 把记忆摘要写入根任务 metadata，供 ContextAgent / ResponseAgent 使用
+        if memory_brief:
+            root = board.tasks.get("root")
+            if root:
+                updated_meta = dict(root.metadata)
+                updated_meta["memoryBrief"] = memory_brief
+                from dataclasses import replace as dc_replace
+                board = board.update_task(dc_replace(root, metadata=updated_meta))
+
         coordinator_run = self.coordinator.run_board(board)  # 运行异步协调
         accepted = coordinator_run.board.accepted_artifact()  # 取采纳产物
         steps = [  # 记录确定性执行步骤
             AgentStep(1, "CoordinatorAgent", "输入脱敏并做确定性归一（正则/规则提取优先级、告警类型、意图）", f"intent={intent}, alert_type={alert_type.value}, priority={priority.value}"),
             AgentStep(2, "CoordinatorAgent", "发布确定性事实 artifact 到黑板（不占用 Agent 认领预算）", f"risk={risk_level}, normalizedBy=rule"),
-            AgentStep(3, "ContextAgent / ResponseAgent", "按能力认领上下文准备与候选回复生成任务", f"rounds={coordinator_run.rounds}"),
-            AgentStep(4, "SafetyAgent", "审查候选回复，通过后由 Coordinator 采纳", f"final={bool(accepted)}, minConfidence={self.settings.agent_final_accept_min_confidence}"),
+            AgentStep(3, "ContextAgent", "加载 Redis 短期记忆并压缩注入上下文", f"recentMessages={len(recent_messages)}, memoryBriefLen={len(memory_brief)}"),
+            AgentStep(4, "ContextAgent / ResponseAgent", "按能力认领上下文准备与候选回复生成任务", f"rounds={coordinator_run.rounds}"),
+            AgentStep(5, "SafetyAgent", "审查候选回复，通过后由 Coordinator 采纳", f"final={bool(accepted)}, minConfidence={self.settings.agent_final_accept_min_confidence}"),
         ]
         response = accepted.payload.get("content", "") if accepted else (  # 无采纳则用兜底文案
             f"已识别为 {priority.value}/{alert_type.value} 告警，请结合日志、Trace、指标和 Runbook 补齐证据链。"
             if intent == "ALERT"
             else "这是普通对话请求，当前不会触发 RAG、Incident 或工具队列。"
         )
+
+        # 阶段2-1：将本轮用户输入回填到 Redis（助手回复由 ChatService 在流式结束后回填）
+        if session_id and owner:
+            try:
+                self.memory_store.append(owner, session_id, "user", user_input)
+            except Exception:
+                pass  # Redis 不可用时静默降级
+
         return AgentRunResult(  # 组装运行结果
             intent=intent,  # 意图
             priority=priority,  # 级别
@@ -61,7 +97,7 @@ class EventDrivenAgentRuntimeService:
             retrieved_knowledge=[],  # RAG 证据（占位）
             response_messages=[AiMessage(role="assistant", content=response)],  # 用户回复
             steps=steps,  # 执行步骤
-            memory_brief="",  # 记忆摘要（占位）
+            memory_brief=memory_brief,  # 记忆摘要
             collaboration_events=list(coordinator_run.board.events),  # 事件流
             collaboration_tasks=list(coordinator_run.board.tasks.values()),  # 任务表
             collaboration_artifacts=list(coordinator_run.board.artifacts),  # 产物流
