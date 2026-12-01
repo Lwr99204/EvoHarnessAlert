@@ -39,7 +39,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
-| 1 | 口令加盐（PBKDF2）+ viewer 去管理员角色 | 🔲 进行中 | security.py + bootstrap.py + 迁移旧密码 |
+| 1 | 口令加盐（PBKDF2）+ viewer 去管理员角色 | ✅ 完成 | security.py + bootstrap.py + test_security.py |
 | 2 | webhook/prometheus 接入鉴权（Bearer/API Key） | ⬜ | routes.py + config.py |
 | 3 | 人工投递接口 `/api/admin/alerts/ingest` | ⬜ | 仅 admin 可调用 |
 | 4 | 敏感字段脱敏增强（手机号/身份证/银行卡） | ⬜ | privacy.py |
@@ -84,6 +84,18 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | `app/sandbox/sandbox.py` | `(proc.stdout or "")[-20000:]` ×2 | subprocess 返回 None |
 | `app/harness/runner.py` | Sandbox 套件改 Python 跨平台命令 | 无 bash/grep/sleep |
 | `app/harness/runner.py` | Skills 路径断言 `.replace("\\", "/")` | Windows 反斜杠 |
+
+### 2026-12-01：阶段1-1 口令加盐 + viewer 权限最小化
+
+| 文件 | 改动 | 说明 |
+|------|------|------|
+| `app/core/security.py` | `hash_password()` 改为 PBKDF2-HMAC-SHA256 + 16B 随机 salt | 格式 `{salt_hex}${dk_hex}`，100k 迭代 |
+| `app/core/security.py` | `verify_password()` 兼容旧版裸 SHA-256 | `$` 分隔符判断新旧格式 |
+| `app/core/bootstrap.py` | viewer 种子账号 `ROLE_ADMIN` → `ROLE_VIEWER` | 权限最小化 |
+| `tests/test_security.py` | 新增 5 条测试 | 加盐格式、随机性、验证、向后兼容、RBAC |
+
+**验证结果**：pytest 229 passed / 3 skipped | harness 7/7 PASS
+**Commit**: `394eea5` → pushed to `origin/master`
 
 ## 简历写法参考
 

@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     tool_queue_excel_workers: int = 1
     tool_queue_email_workers: int = 2
 
+    # ---- Webhook / Prometheus 接入鉴权 ----
+    # 留空表示不启用鉴权（向后兼容开发环境）；设置后所有 webhook/prometheus 请求
+    # 必须在 Authorization: Bearer <token> 头中携带匹配的 token。
+    webhook_auth_token: str = ""
+
     # ---- 大上下文模型（Kimi / Moonshot 等 OpenAI 兼容服务） ----
     # Kimi 类模型上下文窗口很大，可把记忆容量与 RAG topK 放大，减少截断。
     provider_context_window_tokens: int = 2_000_000  # Kimi-K2 的 200 万 token 上下文窗口上限（2M）；仅作为是否放大检索的记忆/知识开关的阈值参考，不代表每次都塞满

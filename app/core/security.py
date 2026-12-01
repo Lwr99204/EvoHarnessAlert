@@ -69,3 +69,22 @@ def require_admin(user: Annotated[UserAccount, Depends(current_user)]) -> UserAc
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin role required")
     return user
 
+
+def verify_webhook_token(request: Request) -> None:
+    """校验 Webhook/Prometheus 接入的 Bearer Token。
+
+    - 未配置 ``WEBHOOK_AUTH_TOKEN`` 时跳过（向后兼容开发环境）。
+    - 已配置时要求 ``Authorization: Bearer <token>`` 精确匹配。
+    """
+    from app.core.config import get_settings
+
+    expected = get_settings().webhook_auth_token
+    if not expected:
+        return  # 未启用鉴权
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing Bearer token for webhook ingest")
+    token = header.split(" ", 1)[1].strip()
+    if not hmac.compare_digest(token, expected):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid webhook auth token")
+

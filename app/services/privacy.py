@@ -7,11 +7,16 @@ class PrivacySanitizer:
     patterns = [  # 待脱敏的敏感模式集合
         re.compile(r"1[3-9]\d{9}"),  # 手机号
         re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),  # 邮箱
-        re.compile(r"\b\d{17}[\dXx]\b"),  # 身份证号
+        re.compile(r"\b\d{17}[\dXx]\b"),  # 身份证号（18位）
+        re.compile(r"\b\d{15}\b"),  # 身份证号（15位旧版）
+        re.compile(r"\b(?:62|4[0-9]|5[1-2]|3[4-8])\d{14,17}\b"),  # 银行卡号（银联/Visa/MasterCard/JCB）
         re.compile(r"(?i)\b(?:bearer\s+)?[a-z0-9._%+-]*token[a-z0-9._%+-]*\s*[:=]\s*[^\s,;]+"),  # token
         re.compile(r"(?i)\b(?:password|passwd|pwd|secret|access_key|accesskey|api_key|apikey)\s*[:=]\s*[^\s,;]+"),  # 凭据键值
         re.compile(r"(?i)\bAuthorization\s*[:=]\s*[^\s,;]+"),  # Authorization 头
         re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),  # IPv4 地址
+        re.compile(r"(?i)sk-[a-zA-Z0-9]{20,}"),  # OpenAI / API secret key
+        re.compile(r"(?i)ghp_[a-zA-Z0-9]{36}"),  # GitHub personal access token
+        re.compile(r"(?i)AKIA[0-9A-Z]{16}"),  # AWS Access Key ID
     ]
 
     def sanitize(self, text: str) -> str:

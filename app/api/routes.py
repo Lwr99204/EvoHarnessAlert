@@ -1,12 +1,12 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import current_user, require_admin
+from app.core.security import current_user, require_admin, verify_webhook_token
 from app.models.entities import UserAccount
 from app.schemas.dtos import AckRequest, AlertIngestResponse, AlertWebhookRequest, ChatRequest, IncidentNoteRequest, KnowledgeIngestRequest, KnowledgeIngestResponse, ResolveRequest, authority
 from app.services.alerting import AlertIngestService, IncidentService
@@ -30,13 +30,23 @@ def profile(user: Annotated[UserAccount, Depends(current_user)]):
 
 
 @router.post("/api/alerts/webhook")
-async def ingest_webhook(request: AlertWebhookRequest, db: Annotated[Session, Depends(get_db)]):
+async def ingest_webhook(
+    request: AlertWebhookRequest,
+    raw_request: Request,
+    db: Annotated[Session, Depends(get_db)],
+):
+    verify_webhook_token(raw_request)
     result = AlertIngestService(db, get_settings()).ingest_webhook(request)
     return AlertIngestResponse(alertId=result.alert.id, incidentId=result.incident.id if result.incident else None, severity=result.alert.severity, alertType=result.alert.alert_type, status=result.alert.status, fingerprint=result.alert.fingerprint, queuedJobs=result.queued_jobs, message="告警已接收")
 
 
 @router.post("/api/alerts/prometheus")
-async def ingest_prometheus(payload: dict[str, Any], db: Annotated[Session, Depends(get_db)]):
+async def ingest_prometheus(
+    payload: dict[str, Any],
+    raw_request: Request,
+    db: Annotated[Session, Depends(get_db)],
+):
+    verify_webhook_token(raw_request)
     try:
         results = AlertIngestService(db, get_settings()).ingest_prometheus(payload)
     except ValueError as exc:
@@ -166,3 +176,28 @@ def knowledge_status(_: Annotated[UserAccount, Depends(require_admin)], db: Anno
 async def ingest_file(_: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)], file: UploadFile = File(...)):
     chunks = KnowledgeService(db, get_settings()).ingest_file(file.filename or "uploaded-file", await file.read())
     return KnowledgeIngestResponse(source=file.filename or "uploaded-file", chunks=chunks)
+
+
+@router.post("/api/admin/alerts/ingest")
+def admin_ingest_alert(
+    request: AlertWebhookRequest,
+    _: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """人工投递告警入口：仅管理员可通过此接口手动创建告警。
+
+    与 webhook/prometheus 的区别：
+    - 走 Basic Auth + ROLE_ADMIN 鉴权，不走 Bearer Token
+    - 用于值班人员在控制台手动补录或测试告警
+    """
+    result = AlertIngestService(db, get_settings()).ingest_webhook(request)
+    return AlertIngestResponse(
+        alertId=result.alert.id,
+        incidentId=result.incident.id if result.incident else None,
+        severity=result.alert.severity,
+        alertType=result.alert.alert_type,
+        status=result.alert.status,
+        fingerprint=result.alert.fingerprint,
+        queuedJobs=result.queued_jobs,
+        message="人工告警已接收",
+    )
