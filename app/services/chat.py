@@ -38,12 +38,27 @@ class ChatService:
         self.agent_harness = AlertAgentHarness(db, settings)
 
     async def stream_chat(self, user: UserAccount, request: ChatRequest):
-        """流式对话主循环；任何一步失败都不应中断 SSE，而是记录后发 done。"""
+        """流式对话主循环；任何一步失败都不应中断 SSE，而是记录后发 done。
+
+        阶段2-4增强：在 meta 之后、token 之前发送 trace 事件，携带
+        intent/severity/traceId/assessment 摘要，使前端可在流式输出
+        开始前就展示研判元数据（严重级别、意图、轨迹链接）。
+        """
         # 1) 业务编排：脱敏、运行时研判、记忆、轨迹
         outcome = self.agent_harness.run(user, request)
 
         # 2) meta 事件：告知客户端会话 ID（多轮对话要回传）
         yield sse("meta", ChatStreamEvent(type="meta", sessionId=outcome.session_id).model_dump())
+
+        # 2.5) trace 事件：研判元数据快照（前端可立即展示级别/意图/轨迹ID）
+        yield sse("trace", ChatStreamEvent(
+            type="trace",
+            sessionId=outcome.session_id,
+            intent=outcome.intent,
+            severity=outcome.severity,
+            traceId=outcome.trace_id,
+            assessment=outcome.assessment,
+        ).model_dump())
 
         # 3) 流式输出回复内容
         assistant: list[str] = []

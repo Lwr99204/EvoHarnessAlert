@@ -255,3 +255,52 @@ def test_safety_agent_blocks_sensitive_content(settings):
     review = result.artifacts[0]
     assert review.kind == "critique"
     assert "敏感凭据" in review.payload["reason"]
+
+
+# ---------------------------------------------------------------- 阶段2-4：SSE 流式对话 trace 事件
+
+def test_chat_stream_emits_trace_event_with_metadata(db, settings):
+    """stream_chat 应在 meta 之后、token 之前发送 trace 事件，携带 intent/severity/traceId。"""
+    import asyncio
+    from app.models.entities import UserAccount
+    from app.schemas.dtos import ChatRequest
+    from app.services.chat import ChatService
+
+    db.add(UserAccount(username="streamer", display_name="流式测试", password_hash="x", roles_csv="ADMIN"))
+    db.commit()
+    user = db.query(UserAccount).filter_by(username="streamer").one()
+
+    service = ChatService(db, settings)
+    events = list(asyncio.get_event_loop().run_until_complete(
+        _collect_sse_events(service.stream_chat(user, ChatRequest(message="P1 告警：支付超时")))
+    ))
+
+    types = [e.get("type") for e in events]
+    # 事件顺序：meta → trace → token... → done
+    assert "meta" in types
+    assert "trace" in types
+    assert "done" in types
+    assert types.index("meta") < types.index("trace")
+    assert types.index("trace") < types.index("done")
+
+    # trace 事件应包含研判元数据
+    trace_event = next(e for e in events if e.get("type") == "trace")
+    assert trace_event.get("intent") == "ALERT"
+    assert trace_event.get("severity") == "P1"
+    assert trace_event.get("traceId") is not None
+    assert isinstance(trace_event.get("assessment"), dict)
+
+
+async def _collect_sse_events(stream):
+    """收集 SSE 生成器产出的所有事件（解析 data: JSON）。"""
+    import json
+    collected = []
+    async for chunk in stream:
+        # chunk 格式: "event: xxx\ndata: {...}\n\n"
+        for line in chunk.strip().split("\n"):
+            if line.startswith("data: "):
+                try:
+                    collected.append(json.loads(line[6:]))
+                except json.JSONDecodeError:
+                    pass
+    return collected

@@ -19,11 +19,16 @@ class ChatRequest(BaseModel):
 
 
 class ChatStreamEvent(BaseModel):
-    """SSE 流式对话事件：meta（会话开始）/ token（增量内容）/ done（结束）。"""
+    """SSE 流式对话事件：meta（会话开始）/ token（增量内容）/ trace（轨迹摘要）/ done（结束）。"""
 
     type: str
     sessionId: Optional[str] = None
     content: Optional[str] = None
+    # 阶段2-4：trace 事件携带的研判元数据
+    intent: Optional[str] = None
+    severity: Optional[str] = None
+    traceId: Optional[int] = None
+    assessment: Optional[dict[str, Any]] = None
 
 
 class AlertWebhookRequest(BaseModel):
