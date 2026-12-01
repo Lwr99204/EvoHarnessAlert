@@ -59,8 +59,8 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 |---|------|------|------|
 | 1 | Chroma 向量检索真实接入 | ✅ 完成 | vector_store.py + test_vector_store.py（13 tests） |
 | 2 | BM25 + 向量混合检索 + rerank | ✅ 完成 | knowledge.py + test_knowledge_retrieval.py（14 tests） |
-| 3 | Runbook 自动切片入库 | ⬜ | bootstrap.py |
-| 4 | RAG 评测金标数据集冻结 | ⬜ | rag_eval/ |
+| 3 | Runbook 自动切片入库 | ✅ 完成 | bootstrap.py + knowledge.py + test_runbook_ingest.py（13 tests） |
+| 4 | RAG 评测金标数据集冻结 | ✅ 完成 | rag_eval/runner.py + alert_eval_cases_zh.json + test_rag_eval.py（49 tests） |
 
 ### 阶段 4：生产化与可观测
 
