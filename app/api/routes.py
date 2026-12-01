@@ -1,13 +1,14 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import current_user, require_admin, verify_webhook_token
-from app.models.entities import UserAccount
+from app.models.entities import AlertEvent, DeadLetterRecord, Incident, NotificationRecord, ToolJob, UserAccount
 from app.schemas.dtos import AckRequest, AlertIngestResponse, AlertWebhookRequest, ChatRequest, IncidentNoteRequest, KnowledgeIngestRequest, KnowledgeIngestResponse, ResolveRequest, authority
 from app.services.alerting import AlertIngestService, IncidentService
 from app.services.chat import ChatService
@@ -92,13 +93,23 @@ def chat_stream(request: ChatRequest, user: Annotated[UserAccount, Depends(curre
 
 
 @router.get("/api/admin/alerts")
-def admin_alerts(_: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
-    return ReportService(db).alerts()
+def admin_alerts(
+    _: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+    tenant_id: str | None = None,
+):
+    """管理员查询告警列表，可通过 ?tenant_id=xxx 按租户过滤。"""
+    return ReportService(db).alerts(tenant_id=tenant_id)
 
 
 @router.get("/api/admin/incidents")
-def admin_incidents(_: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
-    return ReportService(db).incidents()
+def admin_incidents(
+    _: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+    tenant_id: str | None = None,
+):
+    """管理员查询事件列表，可通过 ?tenant_id=xxx 按租户过滤。"""
+    return ReportService(db).incidents(tenant_id=tenant_id)
 
 
 @router.post("/api/admin/incidents/{incident_id}/ack")
@@ -201,3 +212,69 @@ def admin_ingest_alert(
         queuedJobs=result.queued_jobs,
         message="人工告警已接收",
     )
+
+
+@router.get("/metrics")
+def prometheus_metrics(db: Annotated[Session, Depends(get_db)]):
+    """Prometheus 抓取端点：暴露核心业务指标（text/plain OpenMetrics 格式）。
+
+    无需鉴权，供 Prometheus scrape 使用。生产环境建议通过网络策略限制访问。
+    """
+    # 告警计数按 severity 分组
+    alert_counts = dict(
+        db.query(AlertEvent.severity, func.count(AlertEvent.id))
+        .group_by(AlertEvent.severity).all()
+    )
+    # 事件计数按状态分组
+    incident_counts = dict(
+        db.query(Incident.status, func.count(Incident.id))
+        .group_by(Incident.status).all()
+    )
+    # 工具任务计数按状态分组
+    job_counts = dict(
+        db.query(ToolJob.status, func.count(ToolJob.id))
+        .group_by(ToolJob.status).all()
+    )
+    # 通知记录计数按状态分组
+    notification_counts = dict(
+        db.query(NotificationRecord.status, func.count(NotificationRecord.id))
+        .group_by(NotificationRecord.status).all()
+    )
+    # 死信总数
+    dead_letter_total = db.query(func.count(DeadLetterRecord.id)).scalar() or 0
+
+    lines = [
+        "# HELP evoalert_alerts_total Total alerts by severity.",
+        "# TYPE evoalert_alerts_total gauge",
+    ]
+    for sev in ["P0", "P1", "P2", "P3"]:
+        lines.append(f'evoalert_alerts_total{{severity="{sev}"}} {alert_counts.get(sev, 0)}')
+
+    lines += [
+        "# HELP evoalert_incidents_total Total incidents by status.",
+        "# TYPE evoalert_incidents_total gauge",
+    ]
+    for status in ["OPEN", "ACKNOWLEDGED", "RESOLVED"]:
+        lines.append(f'evoalert_incidents_total{{status="{status}"}} {incident_counts.get(status, 0)}')
+
+    lines += [
+        "# HELP evoalert_tool_jobs_total Total tool jobs by status.",
+        "# TYPE evoalert_tool_jobs_total gauge",
+    ]
+    for status in ["PENDING", "RUNNING", "SUCCESS", "FAILED", "DEAD"]:
+        lines.append(f'evoalert_tool_jobs_total{{status="{status}"}} {job_counts.get(status, 0)}')
+
+    lines += [
+        "# HELP evoalert_notifications_total Total notifications by status.",
+        "# TYPE evoalert_notifications_total gauge",
+    ]
+    for status in ["SUCCESS", "FAILED"]:
+        lines.append(f'evoalert_notifications_total{{status="{status}"}} {notification_counts.get(status, 0)}')
+
+    lines += [
+        "# HELP evoalert_dead_letters_total Total dead letter records.",
+        "# TYPE evoalert_dead_letters_total gauge",
+        f"evoalert_dead_letters_total {dead_letter_total}",
+    ]
+
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8")

@@ -44,6 +44,7 @@ class AlertWebhookRequest(BaseModel):
     status: str = "firing"
     startsAt: Optional[datetime] = None
     endsAt: Optional[datetime] = None
+    tenantId: str = "default"
 
 
 class AlertIngestResponse(BaseModel):
@@ -94,6 +95,7 @@ class AlertEventResponse(BaseModel):
     severity: str
     alertType: str
     status: str
+    tenantId: str = "default"
     startsAt: Optional[datetime] = None
     endsAt: Optional[datetime] = None
     createdAt: datetime
@@ -112,6 +114,7 @@ class IncidentResponse(BaseModel):
     runbookHint: str
     alertCount: int
     lastAlertId: int
+    tenantId: str = "default"
     acknowledgedBy: Optional[str] = None
     acknowledgedAt: Optional[datetime] = None
     resolvedBy: Optional[str] = None

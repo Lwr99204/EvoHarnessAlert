@@ -90,6 +90,7 @@ class AlertIngestService:
         status = normalize_status(request.status)  # 归一化状态
         source = self._source(request.source, "webhook")  # 取或建来源
         fingerprint = request.fingerprint or build_fingerprint(request.source, request.title, labels, alert_type.value)  # 生成指纹
+        tenant_id = (request.tenantId or "default").strip() or "default"  # 租户标识
         alert = AlertEvent(  # 构造告警实体
             source_id=source.id,  # 来源 ID
             external_id=request.externalId,  # 外部 ID
@@ -101,6 +102,7 @@ class AlertIngestService:
             severity=severity.value,  # 级别
             alert_type=alert_type.value,  # 类型
             status=status.value,  # 状态
+            tenant_id=tenant_id,  # 租户隔离
             starts_at=request.startsAt,  # 开始时间
             ends_at=request.endsAt,  # 结束时间
             raw_payload_json=dumps(raw_payload or request.model_dump(mode="json")),  # 原始负载
@@ -171,6 +173,7 @@ class AlertIngestService:
                 runbook_hint=assessment["runbookHint"],  # Runbook 提示
                 alert_count=1,  # 告警数
                 last_alert_id=alert.id,  # 最近告警
+                tenant_id=alert.tenant_id,  # 租户隔离（继承自告警）
             )
             self.db.add(incident)  # 落库
             self.db.commit()

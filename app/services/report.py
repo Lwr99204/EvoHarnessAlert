@@ -10,14 +10,20 @@ class ReportService:
     def __init__(self, db):
         self.db = db  # 数据库会话
 
-    def alerts(self) -> list[AlertEventResponse]:
-        # 查询最近 200 条告警（按创建时间倒序）
-        rows = self.db.query(AlertEvent).order_by(AlertEvent.created_at.desc()).limit(200).all()
+    def alerts(self, tenant_id: str | None = None) -> list[AlertEventResponse]:
+        # 查询最近 200 条告警（按创建时间倒序），可按租户过滤
+        q = self.db.query(AlertEvent)
+        if tenant_id:
+            q = q.filter(AlertEvent.tenant_id == tenant_id)
+        rows = q.order_by(AlertEvent.created_at.desc()).limit(200).all()
         return [self._alert(row) for row in rows]
 
-    def incidents(self) -> list[IncidentResponse]:
-        # 查询最近 200 个事件（按更新时间倒序）
-        rows = self.db.query(Incident).order_by(Incident.updated_at.desc()).limit(200).all()
+    def incidents(self, tenant_id: str | None = None) -> list[IncidentResponse]:
+        # 查询最近 200 个事件（按更新时间倒序），可按租户过滤
+        q = self.db.query(Incident)
+        if tenant_id:
+            q = q.filter(Incident.tenant_id == tenant_id)
+        rows = q.order_by(Incident.updated_at.desc()).limit(200).all()
         return [self._incident(row) for row in rows]
 
     def incident_notes(self, incident_id: int) -> list[IncidentNoteResponse]:
@@ -79,8 +85,8 @@ class ReportService:
 
     def _alert(self, row: AlertEvent) -> AlertEventResponse:
         # 把告警实体转成响应 DTO
-        return AlertEventResponse(id=row.id, source=row.source.name if row.source else "", externalId=row.external_id, fingerprint=row.fingerprint, title=row.title, description=row.description, labels=loads(row.labels_json, {}), annotations=loads(row.annotations_json, {}), severity=row.severity, alertType=row.alert_type, status=row.status, startsAt=row.starts_at, endsAt=row.ends_at, createdAt=row.created_at)
+        return AlertEventResponse(id=row.id, source=row.source.name if row.source else "", externalId=row.external_id, fingerprint=row.fingerprint, title=row.title, description=row.description, labels=loads(row.labels_json, {}), annotations=loads(row.annotations_json, {}), severity=row.severity, alertType=row.alert_type, status=row.status, tenantId=getattr(row, "tenant_id", "default") or "default", startsAt=row.starts_at, endsAt=row.ends_at, createdAt=row.created_at)
 
     def _incident(self, row: Incident) -> IncidentResponse:
         # 把事件实体转成响应 DTO
-        return IncidentResponse(id=row.id, incidentKey=row.incident_key, severity=row.severity, alertType=row.alert_type, status=row.status, owner=row.owner, summary=row.summary, impact=row.impact, rootCauseHint=row.root_cause_hint, runbookHint=row.runbook_hint, alertCount=row.alert_count, lastAlertId=row.last_alert_id, acknowledgedBy=row.acknowledged_by, acknowledgedAt=row.acknowledged_at, resolvedBy=row.resolved_by, resolvedAt=row.resolved_at, createdAt=row.created_at, updatedAt=row.updated_at)
+        return IncidentResponse(id=row.id, incidentKey=row.incident_key, severity=row.severity, alertType=row.alert_type, status=row.status, owner=row.owner, summary=row.summary, impact=row.impact, rootCauseHint=row.root_cause_hint, runbookHint=row.runbook_hint, alertCount=row.alert_count, lastAlertId=row.last_alert_id, tenantId=getattr(row, "tenant_id", "default") or "default", acknowledgedBy=row.acknowledged_by, acknowledgedAt=row.acknowledged_at, resolvedBy=row.resolved_by, resolvedAt=row.resolved_at, createdAt=row.created_at, updatedAt=row.updated_at)

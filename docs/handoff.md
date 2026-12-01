@@ -67,9 +67,9 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
 | 1 | Docker Compose 集成验收 | ✅ 完成 | Dockerfile HEALTHCHECK + compose Redis healthcheck + harness 套件（8/8 PASS） |
-| 2 | SMTP 通知真实发送 | ⬜ | alerting.py |
-| 3 | Prometheus metrics 端点 | ⬜ | routes.py |
-| 4 | 多租户 tenant_id 隔离 | ⬜ | entities.py + 全链路 |
+| 2 | SMTP 通知真实发送 | ✅ 完成 | tools.py + test_queue_notifications.py（3 new SMTP tests，共 17 tests） |
+| 3 | Prometheus metrics 端点 | ✅ 完成 | routes.py GET /metrics + test_prometheus_metrics.py（9 tests） |
+| 4 | 多租户 tenant_id 隔离 | ✅ 完成 | entities tenant_id + alerting 写入 + report 过滤 + DTO tenantId + test_multi_tenant.py（9 tests） |
 
 ## 已完成改动记录
 

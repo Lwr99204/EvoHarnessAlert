@@ -273,6 +273,13 @@ class AlertEvent(Base):
         default="{}",
     )
 
+    # 租户标识，用于多租户数据隔离。默认为 "default"。
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        default="default",
+        index=True,
+    )
+
     # 告警接入系统的时间。
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -412,6 +419,13 @@ class Incident(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=now,
+        index=True,
+    )
+
+    # 租户标识，用于多租户数据隔离。默认为 "default"。
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        default="default",
         index=True,
     )
 
