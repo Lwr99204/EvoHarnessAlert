@@ -1,0 +1,96 @@
+# EvoHarnessAlert 开发交接文档
+
+> 最后更新：2026-12-01
+> 基线：pytest 224 passed / 3 skipped | harness 7/7 PASS
+> Python：3.12（uv venv `.venv/`）| Windows 兼容
+
+## 环境准备
+
+```powershell
+cd E:\projects_vs\EvoHarnessAlert-智能运维告警平台
+$env:UV_CACHE_DIR = ".uv-cache"
+$env:HTTPS_PROXY = "http://127.0.0.1:7890"
+uv venv .venv --python 3.12
+uv pip install --python .venv\Scripts\python.exe --index-url https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt
+uv pip install --python .venv\Scripts\python.exe --index-url https://mirrors.aliyun.com/pypi/simple/ --only-binary :all: chromadb
+
+# pytest 需要本地临时目录（sandbox 下系统 temp 权限受限）
+New-Item -ItemType Directory -Path "target\pytest-tmp" -Force | Out-Null
+$env:TMPDIR = (Resolve-Path "target\pytest-tmp").Path
+$env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
+
+# 验证基线
+.venv\Scripts\python.exe -m compileall app scripts tests -q
+.venv\Scripts\python.exe -m pytest -q          # 期望 224 passed, 3 skipped
+.venv\Scripts\python.exe -m app.harness.runner  # 期望 7/7 PASS
+```
+
+## 关键决策（不得回退）
+
+- webhook/prometheus 保持接入鉴权，人工投递只走 `/api/admin/alerts/ingest`
+- 一切改动必须能在 Windows 通过测试：不引入 bash/find/grep 子进程，文件 IO 显式 utf-8，路径断言用 `as_posix()` 或 `.replace("\\", "/")`
+- 文档与实现保持一致，不宣称未接线的能力
+- 口令存储使用 PBKDF2-HMAC-SHA256 + 随机 salt（标准库，零新依赖）
+- viewer 种子账号只赋予 `ROLE_VIEWER`，不再给管理员角色
+
+## 待办路线
+
+### 阶段 1：安全加固与权限最小化
+
+| # | 任务 | 状态 | 备注 |
+|---|------|------|------|
+| 1 | 口令加盐（PBKDF2）+ viewer 去管理员角色 | 🔲 进行中 | security.py + bootstrap.py + 迁移旧密码 |
+| 2 | webhook/prometheus 接入鉴权（Bearer/API Key） | ⬜ | routes.py + config.py |
+| 3 | 人工投递接口 `/api/admin/alerts/ingest` | ⬜ | 仅 admin 可调用 |
+| 4 | 敏感字段脱敏增强（手机号/身份证/银行卡） | ⬜ | privacy.py |
+
+### 阶段 2：Agent Runtime 完善
+
+| # | 任务 | 状态 | 备注 |
+|---|------|------|------|
+| 1 | ContextAgent 记忆压缩与 Redis 回填 | ⬜ | memory.py |
+| 2 | SafetyAgent 高风险动作门控 | ⬜ | coordinator.py |
+| 3 | AgentRunTrace 结构化输出 | ⬜ | alerting.py |
+| 4 | SSE 流式对话入口 `/api/chat/stream` | ⬜ | chat.py + routes.py |
+
+### 阶段 3：RAG 与知识库增强
+
+| # | 任务 | 状态 | 备注 |
+|---|------|------|------|
+| 1 | Chroma 向量检索真实接入 | ⬜ | vector_store.py |
+| 2 | BM25 + 向量混合检索 + rerank | ⬜ | knowledge.py |
+| 3 | Runbook 自动切片入库 | ⬜ | bootstrap.py |
+| 4 | RAG 评测金标数据集冻结 | ⬜ | rag_eval/ |
+
+### 阶段 4：生产化与可观测
+
+| # | 任务 | 状态 | 备注 |
+|---|------|------|------|
+| 1 | Docker Compose 集成验收 | ⬜ | docker-compose.yml |
+| 2 | SMTP 通知真实发送 | ⬜ | alerting.py |
+| 3 | Prometheus metrics 端点 | ⬜ | routes.py |
+| 4 | 多租户 tenant_id 隔离 | ⬜ | entities.py + 全链路 |
+
+## 已完成改动记录
+
+### 2026-12-01：Windows 兼容性修复（基线建立）
+
+| 文件 | 改动 | 原因 |
+|------|------|------|
+| `tests/test_replay_dataset.py` | `read_text(encoding="utf-8")` | Windows 默认 GBK |
+| `scripts/check_frontend.py` | 同上 | 同上 |
+| `scripts/local_stack.py` | 同上 | 同上 |
+| `tests/test_agent_services.py` | `.replace("\\", "/")` 路径断言 | Windows 反斜杠 |
+| `app/sandbox/sandbox.py` | `(proc.stdout or "")[-20000:]` ×2 | subprocess 返回 None |
+| `app/harness/runner.py` | Sandbox 套件改 Python 跨平台命令 | 无 bash/grep/sleep |
+| `app/harness/runner.py` | Skills 路径断言 `.replace("\\", "/")` | Windows 反斜杠 |
+
+## 简历写法参考
+
+每完成一个阶段后更新此节。
+
+### 阶段 1 完成后（预期）
+
+- 将用户口令存储从裸 SHA-256 升级为 PBKDF2-HMAC-SHA256 加盐哈希，消除彩虹表攻击风险，零外部依赖
+- 实现 RBAC 权限最小化，viewer 种子账号剥离管理员角色，管理接口增加 ROLE_ADMIN 门控
+- 为 Webhook/Prometheus 接入层增加 Bearer Token 鉴权，防止未授权告警注入
