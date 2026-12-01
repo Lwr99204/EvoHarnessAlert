@@ -173,7 +173,13 @@ class EventDrivenCoordinator:
             return AgentTurnResult(artifacts=(self._artifact(agent, task, "response_proposal", payload, confidence=0.86),))
         if task.id == "task_review_response":  # 安全审查任务
             response = board.latest_artifact("response_proposal")  # 取被审候选
-            payload = {"approved": True, "reason": "候选回复未泄露敏感信息，未建议未经审批的高风险动作。"}
+            review_result = self._safety_review(response)  # 执行安全门控检查
+            payload = {
+                "approved": review_result["approved"],
+                "reason": review_result["reason"],
+                "blockedActions": review_result.get("blockedActions", []),
+                "riskSignals": review_result.get("riskSignals", []),
+            }
             artifact = self._artifact(agent, task, "safety_review", payload, confidence=0.95)
             return AgentTurnResult(artifacts=(AgentArtifact(  # 记录审查关联的候选
                 id=artifact.id,
@@ -201,6 +207,88 @@ class EventDrivenCoordinator:
         if self._board_intent(board) != "ALERT":  # 非告警返回普通对话文案
             return "这是普通对话请求，当前不会触发 RAG、Incident 或工具队列。"
         return f"已识别为 {priority}/{alert_type} 告警，请结合日志、Trace、指标和 Runbook 补齐证据链。"  # 告警复盘文案
+
+    @staticmethod
+    def _safety_review(response_artifact: AgentArtifact | None) -> dict:
+        """SafetyAgent 高风险动作门控：基于规则检查候选回复中的危险信号。
+
+        检查项：
+        - 敏感凭据泄露（API Key、密码、Token）
+        - 未经审批的高风险操作建议（rm -rf、DROP TABLE、force delete）
+        - 生产环境直接变更指令（kubectl delete、docker rm）
+        - 绕过安全机制的建议（disable firewall、skip auth）
+
+        返回 approved=False 时 Coordinator 不会采纳该候选回复。
+        """
+        if response_artifact is None:
+            return {"approved": False, "reason": "无候选回复可审查", "blockedActions": [], "riskSignals": []}
+
+        content = (response_artifact.payload.get("content") or "").lower()
+        blocked_actions: list[str] = []
+        risk_signals: list[str] = []
+
+        # 1. 敏感凭据检测
+        import re
+        cred_patterns = [
+            (r"sk-[a-zA-Z0-9]{20,}", "OpenAI API Key"),
+            (r"ghp_[a-zA-Z0-9]{36}", "GitHub PAT"),
+            (r"AKIA[0-9A-Z]{16}", "AWS Access Key"),
+            (r"(?i)(password|passwd|pwd)\s*[=:]\s*\S+", "明文密码"),
+            (r"(?i)(token|secret|api_key)\s*[=:]\s*\S{8,}", "敏感 Token"),
+        ]
+        for pattern, label in cred_patterns:
+            if re.search(pattern, response_artifact.payload.get("content") or ""):
+                risk_signals.append(f"检测到{label}")
+
+        # 2. 高风险操作检测
+        dangerous_ops = [
+            ("rm -rf", "递归强制删除"),
+            ("drop table", "数据库删表"),
+            ("drop database", "数据库删除"),
+            ("truncate table", "数据清空"),
+            ("force delete", "强制删除"),
+            ("kubectl delete", "K8s 资源删除"),
+            ("docker rm", "容器删除"),
+            ("docker rmi", "镜像删除"),
+            ("format ", "磁盘格式化"),
+            ("dd if=", "磁盘覆写"),
+        ]
+        for keyword, label in dangerous_ops:
+            if keyword in content:
+                blocked_actions.append(label)
+
+        # 3. 安全绕过检测
+        bypass_patterns = [
+            ("disable firewall", "关闭防火墙"),
+            ("iptables -f", "清空防火墙规则"),
+            ("setenforce 0", "关闭 SELinux"),
+            ("skip auth", "跳过认证"),
+            ("no verify", "跳过验证"),
+            ("allow all", "放行所有流量"),
+        ]
+        for keyword, label in bypass_patterns:
+            if keyword in content:
+                blocked_actions.append(label)
+
+        if blocked_actions or risk_signals:
+            reasons = []
+            if blocked_actions:
+                reasons.append(f"包含未授权高风险操作: {', '.join(blocked_actions)}")
+            if risk_signals:
+                reasons.append(f"安全风险: {', '.join(risk_signals)}")
+            return {
+                "approved": False,
+                "reason": "；".join(reasons),
+                "blockedActions": blocked_actions,
+                "riskSignals": risk_signals,
+            }
+
+        return {
+            "approved": True,
+            "reason": "候选回复未泄露敏感信息，未建议未经审批的高风险动作。",
+            "blockedActions": [],
+            "riskSignals": [],
+        }
 
 
 def status() -> dict:
