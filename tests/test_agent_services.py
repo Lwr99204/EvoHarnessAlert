@@ -63,7 +63,7 @@ def test_finetuned_model_status_reports_missing_or_ready(settings):
 
     status = finetuned_model_status(settings)
     assert status["name"] == settings.finetuned_model_name
-    assert status["directory"].replace("\\", "/").startswith("models/")
+    assert status["directory"].startswith("models/")
     # 本仓库自带 Modelfile（models/evoharness-alert-qwen2.5-7b/Modelfile），GGUF 视下载情况而定
     assert status["modelfileExists"] is Path(
         settings.project_root, "models/evoharness-alert-qwen2.5-7b", "Modelfile"

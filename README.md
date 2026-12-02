@@ -1064,15 +1064,19 @@ export TEST_DATABASE_URL='mysql+pymysql://evoalert:evoalert@127.0.0.1:13306/evoh
 python3 -m pytest -q
 ```
 
-建议手动验收：
+建议手动验收（注意：webhook 默认 token 鉴权且 fail closed，先设好密钥再投递）：
 
 ```bash
+# 1) 在 .env 里设置接入密钥（否则 webhook/prometheus 一律返回 503）
+#    INGEST_SHARED_SECRET=换成一串长随机数
 docker compose up -d --build
 curl http://127.0.0.1:8080/actuator/health
 curl -X POST http://127.0.0.1:8080/api/alerts/webhook \
   -H 'Content-Type: application/json' \
+  -H "X-Alert-Token: $INGEST_SHARED_SECRET" \
   -d '{"source":"manual","title":"核心交易链路不可用","severity":"P0","alertType":"problem","labels":{"service":"checkout-api","instance":"pod-1"}}'
 curl -u admin:admin123 http://127.0.0.1:8080/api/admin/incidents
+# 8080 被占用时用 APP_HOST_PORT=18080 docker compose up -d --build，后续 curl 端口同步改
 ```
 
 当前项目已经提供一份中文 mock 评测集：`app/rag_eval/alert_eval_cases_zh.json`，包含 100 条 case，覆盖团购服务、优惠券核销、支付、订单、门店、配送、会员卡、主机资源、发布变更和数据延迟。示例 case：

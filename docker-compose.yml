@@ -54,7 +54,8 @@ services:
       ALERT_EMAIL_DELIVERY_MODE: ${ALERT_EMAIL_DELIVERY_MODE:-log}
       EXCEL_PATH: /app/data/evoharness-alert-ledger.xlsx
     ports:
-      - "18080:8080"
+      # 宿主端口可用 APP_HOST_PORT 覆盖；默认 8080 与 README 的验收命令一致
+      - "${APP_HOST_PORT:-8080}:8080"
     volumes:
       - ./data:/app/data
 

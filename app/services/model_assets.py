@@ -28,7 +28,9 @@ def finetuned_model_status(settings: Settings) -> dict:
     return {
         "name": settings.finetuned_model_name,
         # 目录用相对路径展示，避免把部署机的绝对路径泄露给前端
-        "directory": str(model_dir.relative_to(root)) if model_dir.is_relative_to(root) else str(model_dir),
+        "directory": (
+            model_dir.relative_to(root).as_posix() if model_dir.is_relative_to(root) else model_dir.as_posix()
+        ),
         "ggufFile": settings.finetuned_model_file,
         "ggufExists": gguf_path.exists(),
         "ggufSizeBytes": gguf_path.stat().st_size if gguf_path.exists() else 0,
