@@ -210,85 +210,93 @@ class EventDrivenCoordinator:
 
     @staticmethod
     def _safety_review(response_artifact: AgentArtifact | None) -> dict:
-        """SafetyAgent 高风险动作门控：基于规则检查候选回复中的危险信号。
-
-        检查项：
-        - 敏感凭据泄露（API Key、密码、Token）
-        - 未经审批的高风险操作建议（rm -rf、DROP TABLE、force delete）
-        - 生产环境直接变更指令（kubectl delete、docker rm）
-        - 绕过安全机制的建议（disable firewall、skip auth）
-
-        返回 approved=False 时 Coordinator 不会采纳该候选回复。
-        """
+        """SafetyAgent 高风险动作门控：见模块级 review_agent_output()。"""
         if response_artifact is None:
             return {"approved": False, "reason": "无候选回复可审查", "blockedActions": [], "riskSignals": []}
+        return review_agent_output(response_artifact.payload.get("content") or "")
 
-        content = (response_artifact.payload.get("content") or "").lower()
-        blocked_actions: list[str] = []
-        risk_signals: list[str] = []
 
-        # 1. 敏感凭据检测
-        import re
-        cred_patterns = [
-            (r"sk-[a-zA-Z0-9]{20,}", "OpenAI API Key"),
-            (r"ghp_[a-zA-Z0-9]{36}", "GitHub PAT"),
-            (r"AKIA[0-9A-Z]{16}", "AWS Access Key"),
-            (r"(?i)(password|passwd|pwd)\s*[=:]\s*\S+", "明文密码"),
-            (r"(?i)(token|secret|api_key)\s*[=:]\s*\S{8,}", "敏感 Token"),
-        ]
-        for pattern, label in cred_patterns:
-            if re.search(pattern, response_artifact.payload.get("content") or ""):
-                risk_signals.append(f"检测到{label}")
+def review_agent_output(content: str) -> dict:
+    """SafetyAgent 高风险动作门控：基于规则检查候选文本中的危险信号。
 
-        # 2. 高风险操作检测
-        dangerous_ops = [
-            ("rm -rf", "递归强制删除"),
-            ("drop table", "数据库删表"),
-            ("drop database", "数据库删除"),
-            ("truncate table", "数据清空"),
-            ("force delete", "强制删除"),
-            ("kubectl delete", "K8s 资源删除"),
-            ("docker rm", "容器删除"),
-            ("docker rmi", "镜像删除"),
-            ("format ", "磁盘格式化"),
-            ("dd if=", "磁盘覆写"),
-        ]
-        for keyword, label in dangerous_ops:
-            if keyword in content:
-                blocked_actions.append(label)
+    检查项：
+    - 敏感凭据泄露（API Key、密码、Token）
+    - 未经审批的高风险操作建议（rm -rf、DROP TABLE、force delete）
+    - 生产环境直接变更指令（kubectl delete、docker rm）
+    - 绕过安全机制的建议（disable firewall、skip auth）
 
-        # 3. 安全绕过检测
-        bypass_patterns = [
-            ("disable firewall", "关闭防火墙"),
-            ("iptables -f", "清空防火墙规则"),
-            ("setenforce 0", "关闭 SELinux"),
-            ("skip auth", "跳过认证"),
-            ("no verify", "跳过验证"),
-            ("allow all", "放行所有流量"),
-        ]
-        for keyword, label in bypass_patterns:
-            if keyword in content:
-                blocked_actions.append(label)
+    返回 approved=False 时调用方不得采纳该文本。
+    该函数是纯函数，主链路（告警研判）与协调器（对话）共用同一套门控。
+    """
+    if not content or not content.strip():
+        return {"approved": False, "reason": "无候选内容可审查", "blockedActions": [], "riskSignals": []}
 
-        if blocked_actions or risk_signals:
-            reasons = []
-            if blocked_actions:
-                reasons.append(f"包含未授权高风险操作: {', '.join(blocked_actions)}")
-            if risk_signals:
-                reasons.append(f"安全风险: {', '.join(risk_signals)}")
-            return {
-                "approved": False,
-                "reason": "；".join(reasons),
-                "blockedActions": blocked_actions,
-                "riskSignals": risk_signals,
-            }
+    lowered = content.lower()
+    blocked_actions: list[str] = []
+    risk_signals: list[str] = []
 
+    # 1. 敏感凭据检测
+    import re
+    cred_patterns = [
+        (r"sk-[a-zA-Z0-9]{20,}", "OpenAI API Key"),
+        (r"ghp_[a-zA-Z0-9]{36}", "GitHub PAT"),
+        (r"AKIA[0-9A-Z]{16}", "AWS Access Key"),
+        (r"(?i)(password|passwd|pwd)\s*[=:]\s*\S+", "明文密码"),
+        (r"(?i)(token|secret|api_key)\s*[=:]\s*\S{8,}", "敏感 Token"),
+    ]
+    for pattern, label in cred_patterns:
+        if re.search(pattern, content):
+            risk_signals.append(f"检测到{label}")
+
+    # 2. 高风险操作检测
+    dangerous_ops = [
+        ("rm -rf", "递归强制删除"),
+        ("drop table", "数据库删表"),
+        ("drop database", "数据库删除"),
+        ("truncate table", "数据清空"),
+        ("force delete", "强制删除"),
+        ("kubectl delete", "K8s 资源删除"),
+        ("docker rm", "容器删除"),
+        ("docker rmi", "镜像删除"),
+        ("format ", "磁盘格式化"),
+        ("dd if=", "磁盘覆写"),
+    ]
+    for keyword, label in dangerous_ops:
+        if keyword in lowered:
+            blocked_actions.append(label)
+
+    # 3. 安全绕过检测
+    bypass_patterns = [
+        ("disable firewall", "关闭防火墙"),
+        ("iptables -f", "清空防火墙规则"),
+        ("setenforce 0", "关闭 SELinux"),
+        ("skip auth", "跳过认证"),
+        ("no verify", "跳过验证"),
+        ("allow all", "放行所有流量"),
+    ]
+    for keyword, label in bypass_patterns:
+        if keyword in lowered:
+            blocked_actions.append(label)
+
+    if blocked_actions or risk_signals:
+        reasons = []
+        if blocked_actions:
+            reasons.append(f"包含未授权高风险操作: {', '.join(blocked_actions)}")
+        if risk_signals:
+            reasons.append(f"安全风险: {', '.join(risk_signals)}")
         return {
-            "approved": True,
-            "reason": "候选回复未泄露敏感信息，未建议未经审批的高风险动作。",
-            "blockedActions": [],
-            "riskSignals": [],
+            "approved": False,
+            "reason": "；".join(reasons),
+            "blockedActions": blocked_actions,
+            "riskSignals": risk_signals,
         }
+
+    return {
+        "approved": True,
+        "reason": "候选回复未泄露敏感信息，未建议未经审批的高风险动作。",
+        "blockedActions": [],
+        "riskSignals": [],
+    }
 
 
 def status() -> dict:

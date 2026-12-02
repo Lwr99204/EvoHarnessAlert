@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     agent_runtime_max_claims_per_round: int = 4
     agent_runtime_max_claims_per_agent: int = 3
     agent_final_accept_min_confidence: float = 0.6
+    # 主链路（webhook/prometheus 接入）的研判执行体：
+    #   autonomous = 自主 Agent 黑板协作（真实 RAG 检索 + 安全门控 + 协作轨迹）
+    #   rules      = 仅规则占位（无检索、无门控，仅用于排查基线问题）
+    agent_runtime_mode: str = "autonomous"
     ai_provider: str = "mock"
     ai_temperature: float = 0.2
     ai_max_tokens: int = 512

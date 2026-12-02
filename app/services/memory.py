@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json  # JSON 编解码
+import time  # 单调时钟（熔断计时）
 from dataclasses import dataclass  # 数据类
 from datetime import datetime  # 时间
 from typing import Any, Iterable  # 类型标注
@@ -19,6 +20,23 @@ MEMORY_SUMMARY_ASSISTANT_MESSAGES = 3  # 摘要里保留的助手消息条数
 MEMORY_SUMMARY_USER_CHARS = 80  # 单条用户消息摘要长度
 MEMORY_SUMMARY_ASSISTANT_CHARS = 70  # 单条助手消息摘要长度
 MEMORY_CURRENT_INPUT_CHARS = 80  # 本轮输入摘要长度
+
+# Redis 不可用时的熔断窗口：首次连接失败后在窗口内直接降级，
+# 不再让每一次记忆读写都阻塞在 TCP 连接超时上（否则单次研判会被拖慢数秒到数十秒）。
+REDIS_UNAVAILABLE_BACKOFF_SECONDS = 30.0
+REDIS_CONNECT_TIMEOUT_SECONDS = 0.5
+_redis_unavailable_until = 0.0  # 熔断截止时间（monotonic 秒）
+
+
+def _memory_backend_available() -> bool:
+    # 熔断窗口内直接判定不可用
+    return time.monotonic() >= _redis_unavailable_until
+
+
+def _mark_memory_backend_down() -> None:
+    # 记录一次连接失败，开启熔断窗口
+    global _redis_unavailable_until
+    _redis_unavailable_until = time.monotonic() + REDIS_UNAVAILABLE_BACKOFF_SECONDS
 
 
 @dataclass(frozen=True)
@@ -42,10 +60,12 @@ class RedisShortTermMemoryStore:
 
     def __init__(self, settings: Settings | None = None, redis_client: Redis | None = None):
         self.settings = settings or get_settings()  # 全局配置
+        self._owns_client = redis_client is None  # 自建客户端才参与熔断（注入的 fake 不受影响）
         self.redis = redis_client or Redis.from_url(  # Redis 客户端
             self.settings.redis_url,  # 连接地址
             decode_responses=True,  # 返回字符串
-            socket_timeout=self.settings.redis_socket_timeout_seconds,  # 超时
+            socket_timeout=self.settings.redis_socket_timeout_seconds,  # 读写超时
+            socket_connect_timeout=REDIS_CONNECT_TIMEOUT_SECONDS,  # 连接超时：不可用时快速失败
         )
         self.sanitizer = PrivacySanitizer()  # 脱敏器
 
@@ -54,9 +74,13 @@ class RedisShortTermMemoryStore:
         limit = self.settings.redis_memory_max_messages if limit is None else limit
         if limit <= 0:
             return []
+        if self._owns_client and not _memory_backend_available():  # 熔断窗口内直接降级
+            return []
         try:  # 尝试读取 Redis
             rows = self.redis.lrange(self._key(owner, session_id), -limit, -1)
         except RedisError:  # Redis 异常返回空
+            if self._owns_client:
+                _mark_memory_backend_down()
             return []
         messages = []
         for row in rows:  # 逐条解析
@@ -80,11 +104,15 @@ class RedisShortTermMemoryStore:
             created_at=(created_at or datetime.utcnow()).isoformat(),  # 时间
         )
         key = self._key(owner, session_id)  # Redis key
+        if self._owns_client and not _memory_backend_available():  # 熔断窗口内直接跳过
+            return
         try:  # 写入 Redis
             self.redis.rpush(key, json.dumps(message.model_dump(), ensure_ascii=False))  # 尾部追加
             self.redis.ltrim(key, -self.settings.redis_memory_max_messages, -1)  # 裁剪到上限
             self.redis.expire(key, self.settings.redis_memory_ttl_seconds)  # 刷新过期时间
         except RedisError:
+            if self._owns_client:
+                _mark_memory_backend_down()
             return  # 失败静默
 
     def replace(self, owner: str, session_id: str, messages: Iterable[ShortTermMessage | dict[str, Any]]) -> None:
@@ -94,6 +122,8 @@ class RedisShortTermMemoryStore:
             json.dumps(self._normalize_message(message).model_dump(), ensure_ascii=False)  # 归一化后序列化
             for message in messages
         ][-self.settings.redis_memory_max_messages:]
+        if self._owns_client and not _memory_backend_available():  # 熔断窗口内直接跳过
+            return
         try:  # 管道原子执行
             pipe = self.redis.pipeline()  # 建管道
             pipe.delete(key)  # 删除旧数据
@@ -102,6 +132,8 @@ class RedisShortTermMemoryStore:
             pipe.expire(key, self.settings.redis_memory_ttl_seconds)  # 设 TTL
             pipe.execute()
         except RedisError:
+            if self._owns_client:
+                _mark_memory_backend_down()
             return  # 失败静默
 
     def messages_from_owner_roles(self, owner: str, session_id: str, roles: set[str] | list[str]) -> list[ShortTermMessage]:

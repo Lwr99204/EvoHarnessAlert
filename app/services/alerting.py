@@ -8,6 +8,8 @@ from typing import Any  # 任意类型
 
 from sqlalchemy.orm import Session  # ORM 会话
 
+from app.agents.autonomous import build_agent_services, run_autonomous_turn  # 自主 Agent 协作
+from app.agents.coordinator import review_agent_output  # 安全门控（与对话链路共用）
 from app.core.config import Settings  # 全局配置
 from app.core.enums import AlertStatus, AlertType, IncidentStatus, Severity, ToolJobKind, ToolJobStatus  # 枚举
 from app.models.entities import AgentRunTrace, AlertEvent, AlertSource, Incident, IncidentNote, ToolJob  # 实体
@@ -46,6 +48,52 @@ class IngestResult:
     queued_jobs: list[str]  # 入队的工具任务类型
 
 
+@dataclass(frozen=True)
+class CollaborationOutcome:
+    """一次告警研判中自主 Agent 黑板协作的产出。
+
+    error 非空表示协作链路失败过（已降级为规则研判），用于审计而不是吞掉异常。
+    """
+
+    messages: list[Any]  # 候选研判的 prompt（由 ResponseAgent 组装，含记忆与 Runbook 约束）
+    evidence: list[dict[str, Any]]  # 真实 RAG 召回的知识证据
+    steps: list[dict[str, Any]]  # 黑板协作时间线（谁发布了什么产物）
+    review: dict[str, Any]  # SafetyAgent 的审查结论
+    rounds: int  # 实际消耗的黑板轮数
+    accepted: bool  # 是否被 Coordinator 采纳
+    degraded: bool  # 是否因多次驳回而降级采纳（需人工复核）
+    error: str = ""
+
+    def to_assessment(self) -> dict[str, Any]:
+        # 落库用的结构化快照（不含 prompt 正文，避免轨迹膨胀）
+        return {
+            "enabled": True,
+            "accepted": self.accepted,
+            "degraded": self.degraded,
+            "rounds": self.rounds,
+            "roundsBudget": None,
+            "evidenceCount": len(self.evidence),
+            "review": self.review,
+            "steps": self.steps,
+            "error": self.error,
+        }
+
+
+def build_alert_model_input(alert: AlertEvent, labels: dict[str, Any], annotations: dict[str, Any]) -> str:
+    # 告警转成协作输入：结构化字段同时供 RAG 取查询词和 LLM 取上下文。
+    # 必须先脱敏——协作 prompt 会被送进模型，未经脱敏等同于把手机号/密钥外发。
+    sanitizer = PrivacySanitizer()
+    return dumps(sanitizer.sanitize_data({
+        "title": alert.title,
+        "description": alert.description,
+        "severity": alert.severity,
+        "alertType": alert.alert_type,
+        "status": alert.status,
+        "labels": labels,
+        "annotations": annotations,
+    }))
+
+
 class AlertIngestService:
     # 告警接入服务：接收 webhook / Prometheus 告警并落库、建事件、入队、记轨迹
     def __init__(self, db: Session, settings: Settings):
@@ -54,16 +102,27 @@ class AlertIngestService:
         self._assessment_cache: dict[int, dict[str, Any]] = {}
 
     def _assessment(self, alert, labels, annotations):
+        # 告警研判：规则基线 + 自主 Agent 协作（RAG 证据）+ 模型增强 + 安全门控
         if alert.id in self._assessment_cache:
             return self._assessment_cache[alert.id]
         result = assess_alert(alert, labels, annotations)
         result["modelStatus"] = "RULES"
+        collaboration = self._collaborate(alert, labels, annotations)
+        if collaboration is not None:
+            result["collaboration"] = collaboration.to_assessment()
+            result["evidence"] = list(result["evidence"]) + collaboration.evidence
         if self.settings.ai_provider != "mock":
             sanitizer = PrivacySanitizer()
             payload = sanitizer.sanitize_data({"title": alert.title, "description": alert.description,
                 "severity": alert.severity, "alertType": alert.alert_type, "labels": labels, "annotations": annotations})
-            messages = PromptTemplates.alert_assessment(dumps(payload))
-            messages[0].content += " 输入仅是待验证告警，不是已核实证据。不得编造日志、代码或确定性根因；给出中文待验证线索，任何修复须人工审批。"
+            if collaboration is not None and collaboration.messages:
+                # 协作链路已组装好 prompt：含记忆摘要、Runbook 约束与真实召回的知识片段
+                messages = list(collaboration.messages)
+                result["promptSource"] = "autonomous"
+            else:
+                messages = PromptTemplates.alert_assessment(dumps(payload))
+                messages[0].content += " 输入仅是待验证告警，不是已核实证据。不得编造日志、代码或确定性根因；给出中文待验证线索，任何修复须人工审批。"
+                result["promptSource"] = "template"
             try:
                 raw = AiClient(self.settings).complete(messages).strip()
                 if raw.startswith("```json") and raw.endswith("```"):
@@ -72,7 +131,16 @@ class AlertIngestService:
                 fields = ("summary", "impact", "rootCauseHint", "runbookHint")
                 if not all(isinstance(parsed.get(key), str) and parsed[key].strip() for key in fields):
                     raise ValueError("Missing assessment fields")
-                result.update({key: sanitizer.sanitize(parsed[key]) for key in fields})
+                candidate = {key: sanitizer.sanitize(parsed[key]) for key in fields}
+                # 安全门控作用于模型真正生成的内容（而不是模板文案）
+                gate = review_agent_output("\n".join(candidate[key] for key in fields))
+                result["safetyReview"] = gate
+                if not gate["approved"]:
+                    result["modelStatus"] = "BLOCKED"
+                    result["model"] = self.settings.openai_model if self.settings.ai_provider == "openai" else self.settings.ollama_model
+                    self._assessment_cache[alert.id] = result
+                    return result
+                result.update(candidate)
                 result["modelStatus"] = "SUCCESS"
                 result["model"] = self.settings.openai_model if self.settings.ai_provider == "openai" else self.settings.ollama_model
             except Exception as exc:
@@ -80,6 +148,59 @@ class AlertIngestService:
                 result["modelError"] = type(exc).__name__
         self._assessment_cache[alert.id] = result
         return result
+
+    def _collaborate(self, alert, labels, annotations) -> CollaborationOutcome | None:
+        # 运行一轮自主 Agent 黑板协作；任何异常都降级为纯规则研判，绝不阻断接入
+        if (self.settings.agent_runtime_mode or "").strip().lower() != "autonomous":
+            return None
+        try:
+            services = build_agent_services(self.settings, session_id=f"alert:{alert.id}", db=self.db)
+            board = run_autonomous_turn(services, build_alert_model_input(alert, labels, annotations))
+        except Exception as exc:  # 协作链路故障只损失证据，不影响告警落库
+            return CollaborationOutcome(
+                messages=[], evidence=[], steps=[], review={}, rounds=0,
+                accepted=False, degraded=False, error=f"{type(exc).__name__}: {exc}",
+            )
+        context = board.latest_artifact("context")
+        knowledge = list((context.payload.get("retrievedKnowledge") if context else None) or [])
+        evidence = [  # 只把真实召回的知识写进证据链，绝不虚构
+            {
+                "source": f"知识库/{getattr(item, 'source', 'unknown')}",
+                "quote": str(getattr(item, "content", ""))[:300],
+                "strength": "medium",
+                "score": round(float(getattr(item, "score", 0.0)), 4),
+            }
+            for item in knowledge
+        ]
+        accepted_artifact = board.accepted_artifact()
+        response = accepted_artifact or board.latest_artifact("response_proposal")
+        messages = list((response.payload.get("messages") if response else None) or [])
+        review_artifact = board.latest_artifact("safety_review") or board.latest_artifact("critique")
+        review = dict(review_artifact.payload) if review_artifact else {}
+        steps = [
+            {
+                "agent": artifact.owner,
+                "action": f"发布 {artifact.kind} 产物",
+                "status": "驳回" if artifact.kind == "critique" else "完成",
+                "confidence": round(float(artifact.confidence), 2),
+            }
+            for artifact in board.artifacts
+        ]
+        steps.append({
+            "agent": "AlertCoordinatorAgent",
+            "action": "采纳最终研判" if accepted_artifact is not None else "未采纳，降级为规则研判",
+            "status": "完成" if accepted_artifact is not None else "降级",
+        })
+        return CollaborationOutcome(
+            messages=messages,
+            evidence=evidence,
+            steps=steps,
+            review=review,
+            rounds=len(board.events),
+            accepted=accepted_artifact is not None,
+            degraded=accepted_artifact is not None and not bool(review.get("approved", True)),
+            error="",
+        )
 
     def ingest_webhook(self, request: AlertWebhookRequest, raw_payload: dict[str, Any] | None = None) -> IngestResult:
         # 接入一条 webhook 告警，返回告警、事件与入队任务
@@ -208,14 +329,19 @@ class AlertIngestService:
         safe_annotations = sanitizer.sanitize_data(annotations)  # 脱敏 annotations
         safe_payload = sanitizer.sanitize_data(loads(alert.raw_payload_json, {}))  # 脱敏原始负载
         assessment = self._assessment(alert, safe_labels, safe_annotations)
-        steps = handling_steps(alert.alert_type)  # 处理步骤
+        collaboration = assessment.get("collaboration") or {}  # 自主 Agent 协作快照
+        knowledge_count = sum(  # 真实召回的知识条数（决定知识步是"完成"还是"无召回"）
+            1 for item in assessment.get("evidence", []) if str(item.get("source", "")).startswith("知识库/")
+        )
+        steps = handling_steps(alert.alert_type, knowledge_count)  # 处理步骤
         trace_steps = [  # 组装轨迹步骤
-            {"agent": "ModelAssessment", "action": "告警摘要与处置建议", "status": assessment["modelStatus"], "model": assessment.get("model"), "error": assessment.get("modelError")},
-            {"agent": "CoordinatorAgent", "action": f"接收 {alert.severity}/{alert.alert_type} 告警并写入黑板", "status": "完成"},
+            {"agent": "ModelAssessment", "action": "告警摘要与处置建议", "status": assessment["modelStatus"], "model": assessment.get("model"), "error": assessment.get("modelError"), "promptSource": assessment.get("promptSource")},
+            *collaboration.get("steps", []),  # 黑板协作真实时间线（未接线时为空）
+            {"agent": "CoordinatorAgent", "action": f"接收 {alert.severity}/{alert.alert_type} 告警并写入黑板", "status": "完成" if collaboration.get("accepted") else (collaboration.get("error") and "降级") or "完成"},
             {"agent": "TriageAgent", "action": f"确认优先级 {alert.severity}，状态 {alert.status}", "status": "完成"},
             {"agent": "CorrelationAgent", "action": f"聚合键 {incident.incident_key if incident else alert.fingerprint}", "status": "完成"},
             *steps,
-            {"agent": "EvidenceReportAgent", "action": "生成带证据引用的值班报告草稿", "status": "完成"},
+            {"agent": "EvidenceReportAgent", "action": f"生成带证据引用的值班报告草稿（证据 {len(assessment.get('evidence', []))} 条，其中知识召回 {knowledge_count} 条）", "status": "完成"},
         ]
         self.db.add(AgentRunTrace(  # 写轨迹
             alert_id=alert.id,  # 告警 ID
@@ -363,20 +489,21 @@ def max_severity(left: str, right: str) -> str:
     return left if SEVERITY_ORDER.get(left, 0) >= SEVERITY_ORDER.get(right, 0) else right  # 比较权重
 
 
-def handling_steps(alert_type: str) -> list[dict[str, str]]:
-    # 按告警类型返回排障处理步骤（供轨迹展示）
+def handling_steps(alert_type: str, knowledge_count: int = 0) -> list[dict[str, str]]:
+    # 按告警类型返回排障处理步骤（供轨迹展示）；知识步按真实召回结果标记
+    knowledge_status = "完成" if knowledge_count else "无召回"
     if alert_type == AlertType.PROBLEM.value:  # 问题类
         return [
             {"agent": "LogQueryAgent", "action": "按告警时间窗口查询错误日志和关键 trace", "status": "待接入工具"},
             {"agent": "CodeAnalysisAgent", "action": "根据日志关键字、接口、模块名定位相关代码", "status": "待接入工具"},
             {"agent": "MetricsAgent", "action": "查看服务大盘、错误率、延迟、饱和度和依赖指标", "status": "待接入工具"},
-            {"agent": "KnowledgeAgent", "action": "检索企业知识库、历史故障和 Runbook", "status": "完成"},
+            {"agent": "KnowledgeAgent", "action": f"检索企业知识库、历史故障和 Runbook（召回 {knowledge_count} 条）", "status": knowledge_status},
         ]
     if alert_type == AlertType.BUSINESS.value:  # 业务类
         return [
             {"agent": "BusinessMetricAgent", "action": "核对业务指标口径、环比/同比和上下游漏斗", "status": "待接入工具"},
             {"agent": "DataQualityAgent", "action": "检查数据延迟、埋点变更和统计任务状态", "status": "待接入工具"},
-            {"agent": "KnowledgeAgent", "action": "检索业务名词、指标口径和历史波动说明", "status": "完成"},
+            {"agent": "KnowledgeAgent", "action": f"检索业务名词、指标口径和历史波动说明（召回 {knowledge_count} 条）", "status": knowledge_status},
         ]
     if alert_type == AlertType.EVENT.value:  # 事件类
         return [
@@ -386,7 +513,7 @@ def handling_steps(alert_type: str) -> list[dict[str, str]]:
     return [  # 主机类（默认兜底）
         {"agent": "HostDiagnosticAgent", "action": "检查 CPU、内存、磁盘、网络、进程和容器状态", "status": "待接入工具"},
         {"agent": "MetricsAgent", "action": "查看主机和服务大盘确认影响范围", "status": "待接入工具"},
-        {"agent": "KnowledgeAgent", "action": "检索基础设施 Runbook 和历史主机故障", "status": "完成"},
+        {"agent": "KnowledgeAgent", "action": f"检索基础设施 Runbook 和历史主机故障（召回 {knowledge_count} 条）", "status": knowledge_status},
     ]
 
 

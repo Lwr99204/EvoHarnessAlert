@@ -19,6 +19,7 @@ run_autonomous_turn() 提供一个最小黑板循环，演示/验证真 Agent �
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -166,7 +167,7 @@ class AlertContextAgent(BaseAutonomousAgent):
         memory_brief = self._summarize_memory(history, board.model_input)
 
         # 2) RAG 检索：告警样式的输入才值得查知识库；服务不可用时降级为空证据
-        query = board.model_input[:60] if self._looks_like_alert(board.model_input) else ""
+        query = _rag_query(board.model_input) if self._looks_like_alert(board.model_input) else ""
         retrieved: list["SearchResult"] = []
         if query and self.services.knowledge is not None:
             try:
@@ -551,6 +552,25 @@ def _ensure_open_task(
             created_by="AlertCoordinatorAgent",
         )
     )
+
+
+def _rag_query(model_input: str, limit: int = 80) -> str:
+    """从协作输入提取检索查询词。
+
+    主链路传进来的是告警结构化 JSON：取 title + description 作为查询词，
+    比直接截取 JSON 前 60 个字符命中率高得多；纯文本输入则截断使用。
+    """
+    payload: Any = None
+    try:
+        payload = json.loads(model_input)
+    except (ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        parts = [str(payload.get("title") or "").strip(), str(payload.get("description") or "").strip()]
+        joined = " ".join(part for part in parts if part)
+        if joined:
+            return joined[:limit]
+    return (model_input or "").strip()[:limit]
 
 
 def _format_private_memory(items: list[Any]) -> str:
