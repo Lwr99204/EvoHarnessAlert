@@ -1221,7 +1221,9 @@ MySQL 保存长期事实和审计数据，例如告警、事件、任务、通�
 
 ## 21. State / Checkpoint 设计与断点续跑
 
-这是目前最大的设计缺口之一，也是高频面试点。目标：One Alert = 一个可持久化、可续跑的工作流实例。
+已实现。目标：One Alert = 一个可持久化、可续跑的工作流实例。
+
+实现落点：`app/models/entities.RuntimeCheckpoint`（表 `runtime_checkpoints`）、`app/agents/snapshot.py`（黑板序列化）、`app/services/checkpoint.py`（读写/完成/失败/清理），在 `AlertIngestService._collaborate()` 中挂接。
 
 ### 21.1 设计目标
 
@@ -1252,9 +1254,32 @@ MySQL 保存长期事实和审计数据，例如告警、事件、任务、通�
   -> 达到 final_accept 或 budget 耗尽 -> 标记 DONE
 ```
 
-建议落点：新增 `app/models/entities.RuntimeCheckpoint` + `app/services/checkpoint.py`，在 `EventDrivenCoordinator` 每轮首尾插入 `save()/resume()`。当前 `event_driven_runtime.run()` 只在内存里建黑板，尚未持久化——生产扩展项。
+当前实现（`app/services/alerting.py` + `app/agents/autonomous.py`）：
 
-### 21.4 幂等工具调度
+- 每轮协作结束，`on_round(round_no, board)` 把黑板整体序列化写回 `runtime_checkpoints`（`run_key = alert:<id>`），状态 `RUNNING`。
+- 正常收敛 → `DONE`；异常 → 先自动重试 `AGENT_RUNTIME_MAX_RETRIES` 次（重试时 `load()` 出 `RUNNING` 现场接着跑，不重做已关闭任务），仍失败才标 `FAILED` 并记录错误。
+- `DONE` / `FAILED` 不参与续跑：下次是全新一轮（避免把错误现场反复重放）。
+- 运维入口：`GET /api/admin/checkpoints` 查看现场，`DELETE /api/admin/checkpoints/{run_key}` 作废现场，`POST /api/admin/alerts/{id}/reassess` 重新研判。
+
+```bash
+# 查看最近运行态（RUNNING 表示可续跑）
+curl -s -u admin:admin123 http://127.0.0.1:8080/api/admin/checkpoints | python -m json.tool
+
+# 崩溃恢复：重新研判同一条告警，RUNNING 现场会被接着跑
+curl -s -X POST -u admin:admin123 http://127.0.0.1:8080/api/admin/alerts/1/reassess
+```
+
+已知边界：序列化的是黑板语义状态，不包含"单次 LLM 调用中途"的 prompt 流；`tool_call_id` 级幂等仍依赖工具队列自身的 `(alert_id, kind)` 去重键。
+
+### 21.4 观测与手工恢复
+
+| 场景 | 操作 | 结果 |
+| --- | --- | --- |
+| 想看哪些告警跑了一半 | `GET /api/admin/checkpoints` | 返回 `runKey/rounds/status/error`，`RUNNING` 即可续跑 |
+| 某条告警研判一直报错 | `DELETE /api/admin/checkpoints/alert:7` | 作废现场，下次重新开始 |
+| 崩溃后想立刻补一轮 | `POST /api/admin/alerts/7/reassess` | 复用 `RUNNING` 现场接着跑，不重复已关闭任务 |
+
+### 21.5 幂等工具调度
 
 工具队列已具备"重试 + 死信 + run_after"，在此基础上补一层 **tool_call_id 去重**即可实现跨崩溃幂等：LEDGER_WRITE/NOTIFICATION_SEND 以 (alert_id, kind, fingerprint) 作为天然去重键。
 
@@ -1375,6 +1400,6 @@ print(format_estimate(estimate_alert_assessment_time(
 | `MindBridgeAgentHarness.run()` 编排外壳 | `app/agents/harness.py` | 本项目 harness 是占位，可参考其 session→runtime→保存的编排 |
 
 真正值得动手的迁移/增强优先级：
-1. **补 checkpoint + 断点续跑**（第 21 节）——面试必问，也是可靠性短板。
+1. ~~补 checkpoint + 断点续跑~~（第 21 节，已完成）
 2. **Agent 运行时真正接入 LLM/RAG/沙箱**——目前 `_act()` 是规则占位，把它接到 `AiClient` + `KnowledgeService` + `CodeSandbox`。
 3. **Kimi 大窗口模式一键切换**（第 22 节）——配置已就位，补记忆检索侧的开关逻辑。

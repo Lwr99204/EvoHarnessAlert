@@ -1015,3 +1015,67 @@ class KnowledgeChunk(Base):
         DateTime,
         default=now,
     )
+
+
+class RuntimeCheckpoint(Base):
+    """
+    运行态检查点表。
+
+    一个告警/会话的协作流程跑到一半时，把黑板整体序列化存下来。
+    进程重启或本轮失败后，用同一个 run_key 能把流程接回崩溃前的那一轮，
+    避免重复调用模型、重复写台账。
+
+    status 取值：
+    - RUNNING：仍在跑（可续跑）
+    - DONE：正常结束
+    - FAILED：抛异常终止，保留现场供排查
+    """
+
+    __tablename__ = "runtime_checkpoints"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
+    # 运行键，例如 alert:12、chat:alice:2026-12-02。
+    # unique 约束保证同一条告警只保留一份最新现场。
+    run_key: Mapped[str] = mapped_column(
+        String(128),
+        unique=True,
+        index=True,
+    )
+
+    # 已完成到第几轮（0 表示还没跑完第一轮）。
+    rounds: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+    )
+
+    # 当前状态：RUNNING / DONE / FAILED。
+    status: Mapped[str] = mapped_column(
+        String(16),
+        default="RUNNING",
+    )
+
+    # 序列化后的黑板（JSON 文本）。
+    payload_json: Mapped[str] = mapped_column(
+        Text,
+        default="{}",
+    )
+
+    # 失败原因，正常结束时为空。
+    error: Mapped[str] = mapped_column(
+        Text,
+        default="",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=now,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=now,
+    )

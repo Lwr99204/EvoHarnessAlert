@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -428,8 +429,19 @@ def build_agent_services(settings: Settings, session_id: str, db: Any = None) ->
     )
 
 
-def run_autonomous_turn(services: AgentRuntimeServices, model_input: str, max_rounds: int = 8) -> CollaborationBlackboard:
+def run_autonomous_turn(
+    services: AgentRuntimeServices,
+    model_input: str,
+    max_rounds: int = 8,
+    *,
+    resume: dict[str, Any] | None = None,
+    on_round: Callable[[int, CollaborationBlackboard], None] | None = None,
+) -> CollaborationBlackboard:
     """用自主 Agent 跑一轮完整黑板协作（确定性归一由调用方预先发布）。
+
+    - resume: 断点续跑现场 `{"rounds": int, "board": CollaborationBlackboard}`，
+      传入后跳过初始化，直接从下一轮继续；
+    - on_round: 每轮结束回调 `(round_no, board)`，调用方可在里面写 checkpoint。
 
     返回结束时的黑板：若存在 final_artifact_id 即本轮成功采纳。
     """
@@ -459,20 +471,27 @@ def run_autonomous_turn(services: AgentRuntimeServices, model_input: str, max_ro
         },
         task_id="task:root",
     )
-    # 2) 初始化黑板：root 任务 + 确定性事实 artifact
-    board = CollaborationBlackboard(turn_id=uuid.uuid4().hex, model_input=model_input, user_input=model_input)
-    root = coordinator.root_task(board)
-    board = board.add_task(root).add_artifact(intent).add_artifact(risk)
+    # 2) 初始化黑板：续跑时直接装回现场，否则建 root 任务 + 确定性事实 artifact
+    if resume is not None:
+        board = resume["board"]
+        rounds_done = int(resume.get("rounds", 0))
+    else:
+        board = CollaborationBlackboard(turn_id=uuid.uuid4().hex, model_input=model_input, user_input=model_input)
+        root = coordinator.root_task(board)
+        board = board.add_task(root).add_artifact(intent).add_artifact(risk)
+        rounds_done = 0
 
     # 3) 实例化自主 Agent 池
     agents = [agent_cls(services) for agent_cls in AUTONOMOUS_AGENTS]
 
     # 4) 黑板循环：派生任务 -> decide -> act -> 发布产物，直到采纳或预算耗尽
-    for _ in range(max_rounds):
+    for offset in range(max_rounds):
         if board.final_artifact_id:
             break
+        round_no = rounds_done + offset + 1
         # 4.1) 任务派生（确定性规则，等价于 coordinator.derive_missing_work 的语义）
-        board = _derive_missing_work(board)
+        #      续跑时不复活已关闭任务，否则会把上一轮跑完的活重做一遍
+        board = _derive_missing_work(board, allow_reopen=resume is None)
 
         # 4.2) Agent 认领执行
         progressed = False
@@ -492,12 +511,16 @@ def run_autonomous_turn(services: AgentRuntimeServices, model_input: str, max_ro
                 coordinator.remember_acceptance(review.id, "safety approved")
                 board = board.accept_final(review.id, coordinator.name, "安全审查通过")
                 break
+        if on_round is not None:
+            on_round(round_no, board)  # 落 checkpoint：本轮已完成，崩溃后从这里续
         if not progressed:
             break  # 没有任务可推进（等不到证据/预算耗尽），避免空转
     return board
 
 
-def _derive_missing_work(board: CollaborationBlackboard) -> CollaborationBlackboard:
+def _derive_missing_work(
+    board: CollaborationBlackboard, allow_reopen: bool = True
+) -> CollaborationBlackboard:
     """按黑板当前产物派生缺失的任务（确定性，不消耗 Agent 预算）。
 
     - intent/risk 已具备 -> 派生候选研判任务；
@@ -507,7 +530,8 @@ def _derive_missing_work(board: CollaborationBlackboard) -> CollaborationBlackbo
     has_risk = board.latest_artifact("risk") is not None
     if has_intent and has_risk:
         board = _ensure_open_task(
-            board, "task_response", "生成候选研判方案", AgentCapability.RESPONSE, TaskPriority.NORMAL
+            board, "task_response", "生成候选研判方案", AgentCapability.RESPONSE, TaskPriority.NORMAL,
+            allow_reopen=allow_reopen,
         )
     response = board.latest_artifact("response_proposal")
     review = board.latest_artifact("safety_review")
@@ -524,7 +548,8 @@ def _derive_missing_work(board: CollaborationBlackboard) -> CollaborationBlackbo
             )
         else:
             board = _ensure_open_task(
-                board, "task_review_response", "审查候选研判方案", AgentCapability.SAFETY, TaskPriority.HIGH
+                board, "task_review_response", "审查候选研判方案", AgentCapability.SAFETY, TaskPriority.HIGH,
+                allow_reopen=allow_reopen,
             )
     return board
 
@@ -535,12 +560,18 @@ def _ensure_open_task(
     title: str,
     capability: AgentCapability,
     priority: TaskPriority,
+    allow_reopen: bool = True,
 ) -> CollaborationBlackboard:
-    """确保黑板上存在一个指定 ID 的 OPEN 任务；不存在或已关闭则（重新）创建。"""
+    """确保黑板上存在一个指定 ID 的 OPEN 任务。
+
+    allow_reopen=False 时，已存在（含已关闭）的任务原样保留——
+    续跑场景下「已关闭」代表上一轮确实跑完了，不能重做。
+    """
     from app.agents.events import TaskStatus
 
     existing = board.tasks.get(task_id)
-    if existing is not None and existing.status == TaskStatus.OPEN:
+    if existing is not None and (existing.status == TaskStatus.OPEN or not allow_reopen):
+        # OPEN：已经在等认领，不用重建；allow_reopen=False：续跑时已关闭=已完成，不重做
         return board
     return board.add_task(
         AgentTask(

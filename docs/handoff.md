@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 396 passed / 3 skipped | harness 9/9 PASS
+> 基线：pytest 403 passed / 3 skipped | harness 9/9 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -89,6 +89,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | 3 | 安全门控作用于模型生成内容 | ✅ 完成 | `coordinator.review_agent_output()` 抽为纯函数，两条链路共用 |
 | 4 | 租户真隔离（身份绑定租户 + 越权拒绝） | ✅ 完成 | `UserAccount.tenant_id` + `app/core/tenancy.py`；默认只看本租户，管理员显式 `?tenant_id=<租户>`/`*` 跨租户；读接口登录即可、写接口仍限管理员且跨租户按 404；历史 `viewer` 管理员角色由数据修复收回 |
 | 5 | `tenant_id` 迁移（老库升级补列） | ✅ 完成 | `app/core/schema_migrations.py` 幂等 DDL，启动时补列 + 补索引；用旧数据卷实测通过 |
+| 6 | Checkpoint 断点续跑（README §21） | ✅ 完成 | `runtime_checkpoints` + `snapshot.py` + `checkpoint.py`；每轮落盘、崩溃自动重试续跑、`DONE/FAILED` 不重放；新增 `GET/DELETE /api/admin/checkpoints`、`POST /api/admin/alerts/{id}/reassess` |
 
 ## 已完成改动记录
 
@@ -128,7 +129,9 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | `21af767` | `test_vector_store.py` 加 `requires_chroma` 跳过、`requirements.txt` 放宽 chromadb 版本（Windows/py3.12 无 0.5.23 依赖 wheel） |
 | `3e4732c` | 主链路接入自主 Agent 协作，RAG 证据与安全门控生效（见阶段 5） |
 | `af46450` | 老库启动自动补 `tenant_id` 列（幂等 DDL，不引 Alembic） |
-| 待填 | 多租户真隔离 + 历史 `viewer` 角色数据修复 |
+| `95a4f81` | 租户真隔离：账号绑定租户，读按身份收敛、写越权 403/404 |
+| `2c7f856` | README 补多租户与权限说明 |
+| 本条 | checkpoint 断点续跑 + 崩溃自动重试 + 管理端重研判入口 |
 
 ### 2026-12-02：主链路接线的实现要点
 

@@ -14,6 +14,7 @@ from app.models.entities import AlertEvent, DeadLetterRecord, Incident, Notifica
 from app.schemas.dtos import AckRequest, AlertIngestResponse, AlertWebhookRequest, ChatRequest, IncidentNoteRequest, KnowledgeIngestRequest, KnowledgeIngestResponse, ResolveRequest, authority
 from app.services.alerting import AlertIngestService, IncidentService
 from app.services.chat import ChatService
+from app.services.checkpoint import CheckpointStore
 from app.services.knowledge import KnowledgeService
 from app.services.model_assets import finetuned_model_status
 from app.services.report import ReportService
@@ -146,6 +147,37 @@ def add_incident_note(incident_id: int, request: IncidentNoteRequest, user: Anno
 def incident_notes(incident_id: int, user: Annotated[UserAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)]):
     incident_in_scope(db, user, incident_id)
     return ReportService(db).incident_notes(incident_id)
+
+
+@router.post("/api/admin/alerts/{alert_id}/reassess")
+def reassess_alert(alert_id: int, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+    """重新研判一条告警：崩溃现场会被续跑，不会把已经跑完的轮次重做。"""
+    alert = db.get(AlertEvent, alert_id)
+    if alert is None:
+        raise HTTPException(status_code=404, detail="告警不存在")
+    return AlertIngestService(db, get_settings()).reassess(alert)
+
+
+@router.get("/api/admin/checkpoints")
+def admin_checkpoints(_: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)], limit: int = 50):
+    """查看最近运行态现场：RUNNING 表示可续跑，FAILED 表示上一轮崩在这里。"""
+    rows = CheckpointStore(db).list_recent(limit=max(1, min(limit, 200)))
+    return [
+        {
+            "runKey": row.run_key,
+            "rounds": row.rounds,
+            "status": row.status,
+            "error": row.error,
+            "updatedAt": row.updated_at,
+        }
+        for row in rows
+    ]
+
+
+@router.delete("/api/admin/checkpoints/{run_key}")
+def reset_checkpoint(run_key: str, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+    """手动作废现场，强制该告警下次重新跑一遍协作。"""
+    return {"deleted": CheckpointStore(db).reset(run_key), "runKey": run_key}
 
 
 @router.get("/api/admin/ledger-records")

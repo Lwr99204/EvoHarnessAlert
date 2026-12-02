@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     #   autonomous = 自主 Agent 黑板协作（真实 RAG 检索 + 安全门控 + 协作轨迹）
     #   rules      = 仅规则占位（无检索、无门控，仅用于排查基线问题）
     agent_runtime_mode: str = "autonomous"
+    agent_runtime_max_retries: int = 1  # 协作崩溃后的自动重试次数（带断点续跑）
     ai_provider: str = "mock"
     ai_temperature: float = 0.2
     ai_max_tokens: int = 512

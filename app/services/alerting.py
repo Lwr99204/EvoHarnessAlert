@@ -14,6 +14,7 @@ from app.core.config import Settings  # 全局配置
 from app.core.enums import AlertStatus, AlertType, IncidentStatus, Severity, ToolJobKind, ToolJobStatus  # 枚举
 from app.models.entities import AgentRunTrace, AlertEvent, AlertSource, Incident, IncidentNote, ToolJob  # 实体
 from app.schemas.dtos import AlertWebhookRequest  # 告警请求 DTO
+from app.services.checkpoint import CheckpointStore  # 断点续跑现场
 from app.services.privacy import PrivacySanitizer  # 脱敏器
 from app.services.ai import AiClient, PromptTemplates
 
@@ -153,13 +154,37 @@ class AlertIngestService:
         # 运行一轮自主 Agent 黑板协作；任何异常都降级为纯规则研判，绝不阻断接入
         if (self.settings.agent_runtime_mode or "").strip().lower() != "autonomous":
             return None
-        try:
-            services = build_agent_services(self.settings, session_id=f"alert:{alert.id}", db=self.db)
-            board = run_autonomous_turn(services, build_alert_model_input(alert, labels, annotations))
-        except Exception as exc:  # 协作链路故障只损失证据，不影响告警落库
+        store = CheckpointStore(self.db)  # 断点续跑：同一告警只保留一份现场
+        run_key = f"alert:{alert.id}"
+        rounds_seen = {"n": 0}
+        attempts = 1 + max(0, int(getattr(self.settings, "agent_runtime_max_retries", 1)))
+        board = None
+        last_error = ""
+        for attempt in range(attempts):
+            try:
+                services = build_agent_services(self.settings, session_id=run_key, db=self.db)
+                resume = store.load(run_key)  # 上一轮崩溃留下的现场（若有）
+                board = run_autonomous_turn(
+                    services,
+                    build_alert_model_input(alert, labels, annotations),
+                    resume=resume,
+                    on_round=lambda round_no, board_snapshot: (
+                        rounds_seen.__setitem__("n", round_no),
+                        store.save(run_key, round_no, board_snapshot),
+                    ),
+                )
+                store.complete(run_key, rounds_seen["n"])
+                last_error = ""
+                break
+            except Exception as exc:  # 协作链路故障只损失证据，不影响告警落库
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt + 1 < attempts:
+                    continue  # 现场保持 RUNNING，重试时从断点接着跑
+                store.fail(run_key, last_error)
+        if board is None:
             return CollaborationOutcome(
                 messages=[], evidence=[], steps=[], review={}, rounds=0,
-                accepted=False, degraded=False, error=f"{type(exc).__name__}: {exc}",
+                accepted=False, degraded=False, error=last_error,
             )
         context = board.latest_artifact("context")
         knowledge = list((context.payload.get("retrievedKnowledge") if context else None) or [])
@@ -201,6 +226,19 @@ class AlertIngestService:
             degraded=accepted_artifact is not None and not bool(review.get("approved", True)),
             error="",
         )
+
+    def reassess(self, alert) -> dict:
+        # 重新研判同一条告警：RUNNING 现场会接着跑，DONE/FAILED 则从新开始
+        labels = loads(alert.labels_json, {})
+        annotations = loads(alert.annotations_json, {})
+        assessment = self._assessment(alert, labels, annotations)
+        return {
+            "alertId": alert.id,
+            "modelStatus": assessment.get("modelStatus"),
+            "promptSource": assessment.get("promptSource"),
+            "summary": assessment.get("summary"),
+            "collaboration": assessment.get("collaboration"),
+        }
 
     def ingest_webhook(self, request: AlertWebhookRequest, raw_payload: dict[str, Any] | None = None) -> IngestResult:
         # 接入一条 webhook 告警，返回告警、事件与入队任务
