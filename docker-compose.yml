@@ -52,6 +52,7 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_WIRE_API: ${OPENAI_WIRE_API:-chat_completions}
       AI_MAX_TOKENS: ${AI_MAX_TOKENS:-512}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-60}
       DATABASE_URL: mysql+pymysql://evoalert:evoalert@mysql:3306/evoharness_alert?charset=utf8mb4
       REDIS_URL: redis://redis:6379/0
       KNOWLEDGE_VECTOR_ENABLED: ${KNOWLEDGE_VECTOR_ENABLED:-false}
