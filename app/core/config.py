@@ -72,9 +72,16 @@ class Settings(BaseSettings):
     tool_queue_excel_workers: int = 1
     tool_queue_email_workers: int = 2
 
-    # ---- Webhook / Prometheus 接入鉴权 ----
-    # 留空表示不启用鉴权（向后兼容开发环境）；设置后所有 webhook/prometheus 请求
-    # 必须在 Authorization: Bearer <token> 头中携带匹配的 token。
+    # ---- Webhook / Prometheus 接入鉴权（机器间入口，默认 fail closed）----
+    # ingest_auth_mode: token（共享密钥）| hmac（签名+时间戳，防重放）| none（仅受控开发）
+    # 未配置 ingest_shared_secret 时，非 none 模式一律拒绝（503），
+    # 避免"以为开了鉴权其实没开"。
+    ingest_auth_mode: str = "token"
+    ingest_shared_secret: str = ""
+    ingest_hmac_window_seconds: int = 300
+
+    # 兼容旧配置：设置 WEBHOOK_AUTH_TOKEN 等价于 token 模式的共享密钥，
+    # 且额外接受 Authorization: Bearer <token> 头。
     webhook_auth_token: str = ""
 
     # ---- 大上下文模型（Kimi / Moonshot 等 OpenAI 兼容服务） ----

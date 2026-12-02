@@ -46,6 +46,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       KNOWLEDGE_VECTOR_ENABLED: ${KNOWLEDGE_VECTOR_ENABLED:-false}
       CHROMA_COLLECTION_NAME: ${CHROMA_COLLECTION_NAME:-evoharness_alert_knowledge}
+      # 接入鉴权：默认 token 模式；不配置密钥时 webhook/prometheus 会 fail closed（503）
+      INGEST_AUTH_MODE: ${INGEST_AUTH_MODE:-token}
+      INGEST_SHARED_SECRET: ${INGEST_SHARED_SECRET:-}
+      INGEST_HMAC_WINDOW_SECONDS: ${INGEST_HMAC_WINDOW_SECONDS:-300}
       TOOL_QUEUE_ENABLED: ${TOOL_QUEUE_ENABLED:-true}
       ALERT_EMAIL_DELIVERY_MODE: ${ALERT_EMAIL_DELIVERY_MODE:-log}
       EXCEL_PATH: /app/data/evoharness-alert-ledger.xlsx

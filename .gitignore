@@ -11,3 +11,4 @@ data/*.xlsx
 data/chroma/
 target/
 .DS_Store
+.upstream/

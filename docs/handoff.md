@@ -27,7 +27,10 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 ## 关键决策（不得回退）
 
-- webhook/prometheus 保持接入鉴权，人工投递只走 `/api/admin/alerts/ingest`
+- 接入鉴权所需环境变量（`.env` 与 `docker-compose.yml` 同步）：
+  `INGEST_AUTH_MODE=token|hmac|none`（默认 token）、`INGEST_SHARED_SECRET=<长随机串>`、
+  `INGEST_HMAC_WINDOW_SECONDS=300`；旧变量 `WEBHOOK_AUTH_TOKEN` 作为密钥别名继续生效
+- webhook/prometheus 保持接入鉴权且 **fail closed**：`INGEST_AUTH_MODE` 默认 `token`，未配置 `INGEST_SHARED_SECRET` 时一律 503，禁止回到「未配置就放行」；人工投递只走 `/api/admin/alerts/ingest`
 - 一切改动必须能在 Windows 通过测试：不引入 bash/find/grep 子进程，文件 IO 显式 utf-8，路径断言用 `as_posix()` 或 `.replace("\\", "/")`
 - 文档与实现保持一致，不宣称未接线的能力
 - 口令存储使用 PBKDF2-HMAC-SHA256 + 随机 salt（标准库，零新依赖）
@@ -40,7 +43,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | # | 任务 | 状态 | 备注 |
 |---|------|------|------|
 | 1 | 口令加盐（PBKDF2）+ viewer 去管理员角色 | ✅ 完成 | security.py + bootstrap.py + test_security.py |
-| 2 | webhook/prometheus 接入鉴权（Bearer/API Key） | ✅ 完成 | config.py + security.py + routes.py |
+| 2 | webhook/prometheus 接入鉴权（token / hmac，fail closed） | ✅ 完成 | `app/core/ingest_auth.py` + config.py + routes.py |
 | 3 | 人工投递接口 `/api/admin/alerts/ingest` | ✅ 完成 | routes.py，仅 ROLE_ADMIN |
 | 4 | 敏感字段脱敏增强（银行卡/API Key/AWS Key） | ✅ 完成 | privacy.py + 5 条新测试 |
 
@@ -105,4 +108,4 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 - 将用户口令存储从裸 SHA-256 升级为 PBKDF2-HMAC-SHA256 加盐哈希，消除彩虹表攻击风险，零外部依赖
 - 实现 RBAC 权限最小化，viewer 种子账号剥离管理员角色，管理接口增加 ROLE_ADMIN 门控
-- 为 Webhook/Prometheus 接入层增加 Bearer Token 鉴权，防止未授权告警注入
+- 为 Webhook/Prometheus 接入层增加 token / HMAC 签名鉴权（`X-Alert-Token` 或 `Authorization: Bearer`，HMAC 模式带时间戳窗口防重放），密钥未配置时 fail closed（503），防止未授权告警注入

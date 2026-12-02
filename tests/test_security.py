@@ -5,7 +5,7 @@
 - 同一密码两次哈希结果不同（salt 随机）
 - 旧版裸 SHA-256 向后兼容验证
 - viewer 种子账号不再拥有 ROLE_ADMIN
-- Webhook/Prometheus Bearer Token 鉴权
+- Webhook/Prometheus 接入鉴权（默认 token 模式，密钥缺失 fail closed 503）
 - /api/admin/alerts/ingest 仅 admin 可调用
 - 敏感字段脱敏增强（银行卡、API Key、AWS Key 等）
 """
@@ -145,50 +145,59 @@ def _make_client():
     return TestClient(app), settings
 
 
-def test_webhook_ingest_without_token_succeeds_when_not_configured():
-    """未配置 WEBHOOK_AUTH_TOKEN 时，webhook 接口无需鉴权。"""
+def test_webhook_ingest_fails_closed_when_secret_missing():
+    """已启用 token 模式但未配置密钥时必须 503，而不是放行。
+
+    这是安全契约：默认部署不能"以为开了鉴权其实没开"。
+    """
     import os
+    os.environ["INGEST_AUTH_MODE"] = "token"
+    os.environ.pop("INGEST_SHARED_SECRET", None)
     os.environ.pop("WEBHOOK_AUTH_TOKEN", None)
-    client, _ = _make_client()
-    resp = client.post("/api/alerts/webhook", json={
-        "source": "webhook", "title": "测试告警", "severity": "P2", "alertType": "problem",
-    })
-    assert resp.status_code == 200, f"未启用鉴权时应正常接入：{resp.text}"
-
-
-def test_webhook_ingest_requires_bearer_token_when_configured():
-    """配置 WEBHOOK_AUTH_TOKEN 后，缺少 Bearer Token 应被拒绝。"""
-    import os
-    os.environ["WEBHOOK_AUTH_TOKEN"] = "test-secret-token-123"
     try:
         from app.core.config import get_settings
         get_settings.cache_clear()
         client, _ = _make_client()
-        # 无 token
         resp = client.post("/api/alerts/webhook", json={
             "source": "webhook", "title": "测试告警", "severity": "P2", "alertType": "problem",
         })
-        assert resp.status_code == 401, f"缺少 token 应返回 401：{resp.status_code}"
-        # 错误 token
-        resp2 = client.post("/api/alerts/webhook", json={
-            "source": "webhook", "title": "测试告警", "severity": "P2", "alertType": "problem",
-        }, headers={"Authorization": "Bearer wrong-token"})
-        assert resp2.status_code == 403, f"错误 token 应返回 403：{resp2.status_code}"
-        # 正确 token
-        resp3 = client.post("/api/alerts/webhook", json={
-            "source": "webhook", "title": "测试告警", "severity": "P2", "alertType": "problem",
-        }, headers={"Authorization": "Bearer test-secret-token-123"})
-        assert resp3.status_code == 200, f"正确 token 应正常接入：{resp3.text}"
+        assert resp.status_code == 503, f"密钥缺失应 fail closed（503）：{resp.status_code} {resp.text}"
     finally:
-        os.environ.pop("WEBHOOK_AUTH_TOKEN", None)
+        os.environ.pop("INGEST_AUTH_MODE", None)
         from app.core.config import get_settings
         get_settings.cache_clear()
 
 
-def test_prometheus_ingest_requires_bearer_token_when_configured():
-    """Prometheus 接口同样受 WEBHOOK_AUTH_TOKEN 保护。"""
+def test_webhook_ingest_requires_token_when_configured():
+    """配置共享密钥后，缺少/错误 Token 应被拒绝，正确 Token 放行。"""
     import os
-    os.environ["WEBHOOK_AUTH_TOKEN"] = "prom-token-456"
+    os.environ["INGEST_AUTH_MODE"] = "token"
+    os.environ["INGEST_SHARED_SECRET"] = "test-secret-token-123"
+    try:
+        from app.core.config import get_settings
+        get_settings.cache_clear()
+        client, _ = _make_client()
+        body = {"source": "webhook", "title": "测试告警", "severity": "P2", "alertType": "problem"}
+        # 无 token
+        assert client.post("/api/alerts/webhook", json=body).status_code == 401
+        # 错误 token
+        assert client.post("/api/alerts/webhook", json=body, headers={"X-Alert-Token": "wrong"}).status_code == 401
+        # 正确 token（X-Alert-Token 头）
+        assert client.post("/api/alerts/webhook", json=body, headers={"X-Alert-Token": "test-secret-token-123"}).status_code == 200
+        # 兼容旧配置的 Authorization: Bearer 头
+        assert client.post("/api/alerts/webhook", json=body, headers={"Authorization": "Bearer test-secret-token-123"}).status_code == 200
+    finally:
+        os.environ.pop("INGEST_AUTH_MODE", None)
+        os.environ.pop("INGEST_SHARED_SECRET", None)
+        from app.core.config import get_settings
+        get_settings.cache_clear()
+
+
+def test_prometheus_ingest_requires_token_when_configured():
+    """Prometheus 接口同样受接入鉴权保护。"""
+    import os
+    os.environ["INGEST_AUTH_MODE"] = "token"
+    os.environ["INGEST_SHARED_SECRET"] = "prom-token-456"
     try:
         from app.core.config import get_settings
         get_settings.cache_clear()
@@ -200,12 +209,12 @@ def test_prometheus_ingest_requires_bearer_token_when_configured():
                 "annotations": {"summary": "测试"},
             }],
         }
-        resp = client.post("/api/alerts/prometheus", json=payload)
-        assert resp.status_code == 401
-        resp2 = client.post("/api/alerts/prometheus", json=payload, headers={"Authorization": "Bearer prom-token-456"})
-        assert resp2.status_code == 200, f"正确 token 应正常接入：{resp2.text}"
+        assert client.post("/api/alerts/prometheus", json=payload).status_code == 401
+        ok = client.post("/api/alerts/prometheus", json=payload, headers={"X-Alert-Token": "prom-token-456"})
+        assert ok.status_code == 200, f"正确 token 应正常接入：{ok.text}"
     finally:
-        os.environ.pop("WEBHOOK_AUTH_TOKEN", None)
+        os.environ.pop("INGEST_AUTH_MODE", None)
+        os.environ.pop("INGEST_SHARED_SECRET", None)
         from app.core.config import get_settings
         get_settings.cache_clear()
 

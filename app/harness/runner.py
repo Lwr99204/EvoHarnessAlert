@@ -129,6 +129,9 @@ def configure_environment() -> None:
     os.environ["ALERT_EMAIL_DELIVERY_MODE"] = "log"
     os.environ["EXCEL_PATH"] = str((target_dir / "alert-harness-ledger.xlsx").as_posix())
     os.environ["RAG_EVAL_OUTPUT"] = str((target_dir / "rag-eval-report.json").as_posix())
+    # 接入鉴权：harness 显式开启 token 模式并注入密钥，验证 fail closed 与放行两条路径
+    os.environ["INGEST_AUTH_MODE"] = "token"
+    os.environ["INGEST_SHARED_SECRET"] = "harness-secret"
 
 
 def build_context() -> HarnessContext:
@@ -436,8 +439,12 @@ def run_api_harness(context: HarnessContext) -> dict:
         profile = client.get("/api/profile", headers=admin_auth)
         expect(profile.status_code == 200 and profile.json()["username"] == "admin", "管理员资料接口异常")
 
+        # 接入鉴权负例：机器间入口不带 Token 必须被拒绝
+        unauthorized = client.post("/api/alerts/webhook", json={"source": "webhook", "title": "未鉴权", "severity": "P3", "alertType": "problem"})
+        expect(unauthorized.status_code == 401, f"未带接入 Token 应返回 401，实际 {unauthorized.status_code}")
+
         # 告警接入：P0 webhook -> 返回 incidentId 和任务列表
-        ingest = client.post("/api/alerts/webhook", json={
+        ingest = client.post("/api/alerts/webhook", headers={"X-Alert-Token": "harness-secret"}, json={
             "source": "webhook",
             "title": "验券核心链路不可用",
             "description": "5xx 错误率超 60%",

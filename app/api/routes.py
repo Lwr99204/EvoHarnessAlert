@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import current_user, require_admin, verify_webhook_token
+from app.core.ingest_auth import require_ingest_auth
+from app.core.security import current_user, require_admin
 from app.models.entities import AlertEvent, DeadLetterRecord, Incident, NotificationRecord, ToolJob, UserAccount
 from app.schemas.dtos import AckRequest, AlertIngestResponse, AlertWebhookRequest, ChatRequest, IncidentNoteRequest, KnowledgeIngestRequest, KnowledgeIngestResponse, ResolveRequest, authority
 from app.services.alerting import AlertIngestService, IncidentService
@@ -35,8 +36,8 @@ async def ingest_webhook(
     request: AlertWebhookRequest,
     raw_request: Request,
     db: Annotated[Session, Depends(get_db)],
+    _: Annotated[None, Depends(require_ingest_auth)] = None,
 ):
-    verify_webhook_token(raw_request)
     result = AlertIngestService(db, get_settings()).ingest_webhook(request)
     return AlertIngestResponse(alertId=result.alert.id, incidentId=result.incident.id if result.incident else None, severity=result.alert.severity, alertType=result.alert.alert_type, status=result.alert.status, fingerprint=result.alert.fingerprint, queuedJobs=result.queued_jobs, message="告警已接收")
 
@@ -46,8 +47,8 @@ async def ingest_prometheus(
     payload: dict[str, Any],
     raw_request: Request,
     db: Annotated[Session, Depends(get_db)],
+    _: Annotated[None, Depends(require_ingest_auth)] = None,
 ):
-    verify_webhook_token(raw_request)
     try:
         results = AlertIngestService(db, get_settings()).ingest_prometheus(payload)
     except ValueError as exc:
