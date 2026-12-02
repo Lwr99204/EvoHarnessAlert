@@ -58,6 +58,10 @@ class ChatService:
             severity=outcome.severity,
             traceId=outcome.trace_id,
             assessment=outcome.assessment,
+            knowledge=[
+                {"source": item.source, "quote": item.content[:200], "score": round(item.score, 4)}
+                for item in outcome.retrieved_knowledge
+            ],
         ).model_dump())
 
         # 3) 流式输出回复内容

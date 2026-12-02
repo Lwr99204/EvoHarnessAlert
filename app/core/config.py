@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     knowledge_rerank_enabled: bool = True
     knowledge_vector_enabled: bool = False
     knowledge_vector_required: bool = False
+    chat_rag_enabled: bool = True  # 对话链路是否按告警语义召回知识（普通 Chat 不进入 RAG）
     chroma_persist_dir: str = "data/chroma"
     chroma_collection_name: str = "evoharness_alert_knowledge"
     chroma_snapshot_dir: str = "data/chroma-snapshots"

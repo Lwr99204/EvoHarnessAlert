@@ -166,7 +166,14 @@ class EventDrivenCoordinator:
     def _act(self, agent: str, task: AgentTask, board: CollaborationBlackboard) -> AgentTurnResult:
         # 规则占位的执行体（未接真实模型）：按任务类型返回对应产物
         if task.id == "task_gather_context":  # 上下文任务
-            payload = {"memoryBrief": "", "knowledgeQuery": board.model_input, "retrievedKnowledge": [], "skillContext": []}
+            root = board.tasks.get("root")  # 根任务携带运行时算好的记忆与召回
+            metadata = root.metadata if root else {}
+            payload = {
+                "memoryBrief": metadata.get("memoryBrief", ""),
+                "knowledgeQuery": board.model_input,
+                "retrievedKnowledge": metadata.get("retrievedKnowledge", []),
+                "skillContext": [],
+            }
             return AgentTurnResult(artifacts=(self._artifact(agent, task, "context", payload, confidence=0.8),))
         if task.id == "task_response":  # 回复任务
             payload = {"content": self._response_content(board), "mode": "alert_report" if self._board_intent(board) == "ALERT" else "chat"}

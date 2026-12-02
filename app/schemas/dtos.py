@@ -29,6 +29,7 @@ class ChatStreamEvent(BaseModel):
     severity: Optional[str] = None
     traceId: Optional[int] = None
     assessment: Optional[dict[str, Any]] = None
+    knowledge: Optional[list[dict[str, Any]]] = None  # trace 事件携带的知识召回摘要
 
 
 class AlertWebhookRequest(BaseModel):

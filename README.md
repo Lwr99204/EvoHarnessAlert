@@ -554,7 +554,9 @@ Coordinator 还会综合 task priority、decision confidence 和 agent 名称排
 
 ### 7.8 普通聊天和告警链路的区别
 
-普通聊天追求自然回答；告警链路追求事实、证据、可执行动作和责任边界。普通 Chat 不会进入 RAG，不会生成告警报告，也不会触发后台工具队列。告警链路不能只输出“可能是数据库问题”，而要说明依据是什么、还缺什么证据、下一步查哪里、是否需要升级、是否允许自动执行。
+普通聊天追求自然回答；告警链路追求事实、证据、可执行动作和责任边界。普通 Chat 不会进入 RAG，不会生成告警报告，也不会触发后台工具队列。
+
+落到代码上：`EventDrivenAgentRuntimeService._retrieve_knowledge()` 只在 `intent == ALERT` 且 risk 为 MEDIUM/HIGH 时调 `KnowledgeService.retrieve()`（与 `CoordinatorAgent._needs_context()` 同一判据），命中的 Runbook 片段编号后进 system 提示、进 ContextAgent 产物、进 `AgentRunTrace.retrieved_knowledge_json`，并通过 SSE `trace` 事件的 `knowledge` 字段给到前端；检索异常一律降级为空，不影响对话本身。告警链路不能只输出“可能是数据库问题”，而要说明依据是什么、还缺什么证据、下一步查哪里、是否需要升级、是否允许自动执行。
 
 ### 7.9 Trace 链路和代码 Agent
 
@@ -732,7 +734,7 @@ CoordinatorAgent 创建 Root Task，并维护任务板、预算、安全门槛�
 
 SafetyAgent 独立审查候选回复是否安全：是否泄露敏感信息，是否把推测说成事实，是否建议了未经审批的回滚、重启、扩缩容、部署等高风险动作。审查涉及语义判断和上下文权衡，是真正值得 Agent 承担的环节。
 
-ContextAgent 在需要时准备 Memory、RAG 和 Skill。它会根据 intent/risk 决定是否加载历史、是否检索知识库、是否注入告警类型对应的 Skill Context。普通 Chat 不会强行进入 RAG，也不会生成告警报告。
+ContextAgent 在需要时准备 Memory、RAG 和 Skill。它会根据 intent/risk 决定是否加载历史、是否检索知识库、是否注入告警类型对应的 Skill Context。普通 Chat 不会强行进入 RAG，也不会生成告警报告。对话链路（`POST /api/chat/stream`）同样适用：召回结果写进 system 提示并要求模型用 `[n]` 标注依据，没召回到就明确说“无召回”，不编造。
 
 ResponseAgent 读取黑板上的意图、风险、上下文和安全约束，提出候选回复。最终回复必须经过 SafetyAgent 审查，并由 CoordinatorAgent 采纳。
 

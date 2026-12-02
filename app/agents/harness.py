@@ -65,7 +65,7 @@ class AlertAgentHarness:
         session_id = self._resolve_session_id(request.sessionId)
 
         # 1) 运行时执行（黑板协作 + 确定性归一 + 记忆加载都在 runtime 内部完成）
-        agent_run = create_agent_runtime(self.settings).run(
+        agent_run = create_agent_runtime(self.db, self.settings).run(
             model_input, session_id=session_id, owner=user.username,
         )
 

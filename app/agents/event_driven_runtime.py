@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging  # 记录降级原因
 import uuid  # 生成唯一 ID
 from typing import Any  # 任意类型
 
@@ -10,8 +11,11 @@ from app.core.config import Settings, get_settings
 from app.core.enums import AlertType, Severity
 from app.schemas.dtos import AiMessage
 from app.services.alerting import normalize_alert_type, normalize_severity
+from app.services.knowledge import KnowledgeService, SearchResult
 from app.services.memory import RedisShortTermMemoryStore, compact_history_for_prompt
 from app.services.privacy import PrivacySanitizer
+
+logger = logging.getLogger(__name__)  # 运行时日志
 
 
 class EventDrivenAgentRuntimeService:
@@ -56,15 +60,22 @@ class EventDrivenAgentRuntimeService:
                     f"[{m['role']}] {m['content']}" for m in compressed if m.get("role") != "system"
                 )[:500]  # 截断防止过长
 
+        knowledge, rag_note = self._retrieve_knowledge(model_input, intent, risk_level)  # 对话链路 RAG：仅告警语义触发
+
         board = self._new_board(user_id, session_id, user_input, model_input, intent, priority, alert_type)  # 建黑板
-        # 把记忆摘要写入根任务 metadata，供 ContextAgent / ResponseAgent 使用
-        if memory_brief:
-            root = board.tasks.get("root")
-            if root:
-                updated_meta = dict(root.metadata)
+        # 把记忆摘要与召回证据写入根任务 metadata，供 ContextAgent / ResponseAgent 使用
+        root = board.tasks.get("root")
+        if root and (memory_brief or knowledge):
+            updated_meta = dict(root.metadata)
+            if memory_brief:
                 updated_meta["memoryBrief"] = memory_brief
-                from dataclasses import replace as dc_replace
-                board = board.update_task(dc_replace(root, metadata=updated_meta))
+            if knowledge:  # 存成可 JSON 序列化的形态（黑板快照会落盘）
+                updated_meta["retrievedKnowledge"] = [
+                    {"source": item.source, "quote": item.content[:200], "score": round(item.score, 4)}
+                    for item in knowledge
+                ]
+            from dataclasses import replace as dc_replace
+            board = board.update_task(dc_replace(root, metadata=updated_meta))
 
         coordinator_run = self.coordinator.run_board(board)  # 运行异步协调
         accepted = coordinator_run.board.accepted_artifact()  # 取采纳产物
@@ -72,8 +83,9 @@ class EventDrivenAgentRuntimeService:
             AgentStep(1, "CoordinatorAgent", "输入脱敏并做确定性归一（正则/规则提取优先级、告警类型、意图）", f"intent={intent}, alert_type={alert_type.value}, priority={priority.value}"),
             AgentStep(2, "CoordinatorAgent", "发布确定性事实 artifact 到黑板（不占用 Agent 认领预算）", f"risk={risk_level}, normalizedBy=rule"),
             AgentStep(3, "ContextAgent", "加载 Redis 短期记忆并压缩注入上下文", f"recentMessages={len(recent_messages)}, memoryBriefLen={len(memory_brief)}"),
-            AgentStep(4, "ContextAgent / ResponseAgent", "按能力认领上下文准备与候选回复生成任务", f"rounds={coordinator_run.rounds}"),
-            AgentStep(5, "SafetyAgent", "审查候选回复，通过后由 Coordinator 采纳", f"final={bool(accepted)}, minConfidence={self.settings.agent_final_accept_min_confidence}"),
+            AgentStep(4, "ContextAgent", "按告警语义检索知识库（BM25 + 可选向量，异常自动降级）", rag_note or "未触发检索"),
+            AgentStep(5, "ContextAgent / ResponseAgent", "按能力认领上下文准备与候选回复生成任务", f"rounds={coordinator_run.rounds}"),
+            AgentStep(6, "SafetyAgent", "审查候选回复，通过后由 Coordinator 采纳", f"final={bool(accepted)}, minConfidence={self.settings.agent_final_accept_min_confidence}"),
         ]
         response = accepted.payload.get("content", "") if accepted else (  # 无采纳则用兜底文案
             f"已识别为 {priority.value}/{alert_type.value} 告警，请结合日志、Trace、指标和 Runbook 补齐证据链。"
@@ -88,20 +100,59 @@ class EventDrivenAgentRuntimeService:
             except Exception:
                 pass  # Redis 不可用时静默降级
 
+        response_messages = self._with_knowledge_prompt(response, knowledge)  # 命中的 Runbook 作为 system 证据带给模型
         return AgentRunResult(  # 组装运行结果
             intent=intent,  # 意图
             priority=priority,  # 级别
             alert_type=alert_type,  # 类型
             risk_level=risk_level,  # 风险
             assessment={"confidence": 0.8, "finalAcceptMinConfidence": self.settings.agent_final_accept_min_confidence},  # 结论
-            retrieved_knowledge=[],  # RAG 证据（占位）
-            response_messages=[AiMessage(role="assistant", content=response)],  # 用户回复
+            retrieved_knowledge=knowledge,  # RAG 证据（真实召回，无召回则为空）
+            response_messages=response_messages,  # 用户回复（有证据时前置 system）
             steps=steps,  # 执行步骤
             memory_brief=memory_brief,  # 记忆摘要
             collaboration_events=list(coordinator_run.board.events),  # 事件流
             collaboration_tasks=list(coordinator_run.board.tasks.values()),  # 任务表
             collaboration_artifacts=list(coordinator_run.board.artifacts),  # 产物流
         )
+
+    def _retrieve_knowledge(self, model_input: str, intent: str, risk_level: str) -> tuple[list[SearchResult], str]:
+        """按 README 口径召回知识：只有告警语义 + 中高风险才检索，普通 Chat 不进 RAG。
+
+        返回 (命中列表, 一句话备注)；任何异常都降级为空，不阻断对话。
+        """
+        if not self.settings.chat_rag_enabled:
+            return [], "对话 RAG 已关闭"
+        if intent != "ALERT" or risk_level not in {"MEDIUM", "HIGH"}:
+            return [], "非告警/低风险，跳过检索"
+        if self.db is None:
+            return [], "未注入数据库会话，跳过检索"
+        query = _chat_query(model_input)
+        if not query:
+            return [], "提问过短，跳过检索"
+        try:
+            hits = KnowledgeService(self.db, self.settings).retrieve(query)
+        except Exception as exc:  # 检索失败不能影响对话本身
+            logger.warning("对话 RAG 检索失败，已降级: %s", exc, exc_info=True)
+            return [], f"检索失败已降级（{type(exc).__name__}）"
+        if not hits:
+            return [], f"query=「{query}」无召回"
+        sources = "、".join(sorted({item.source for item in hits}))
+        return hits, f"query=「{query}」命中 {len(hits)} 条，来源：{sources}"
+
+    @staticmethod
+    def _with_knowledge_prompt(content: str, knowledge: list[SearchResult]) -> list[AiMessage]:
+        """把召回片段编号后放进 system，要求模型按 [n] 标注依据；无召回则原样返回。"""
+        if not knowledge:
+            return [AiMessage(role="assistant", content=content)]
+        excerpt = "\n".join(
+            f"[{index}] {item.source}：{item.content[:400]}" for index, item in enumerate(knowledge, start=1)
+        )
+        system = AiMessage(
+            role="system",
+            content="以下是知识库召回的 Runbook 片段，请在草稿基础上补全，并用 [n] 标注依据；没有依据的内容不要编造。\n" + excerpt,
+        )
+        return [system, AiMessage(role="user", content="请补全上面的候选研判"), AiMessage(role="assistant", content=content)]
 
     def _new_board(
         self,
@@ -136,6 +187,14 @@ class EventDrivenAgentRuntimeService:
                 metadata=root.metadata,
             )
         )
+
+
+def _chat_query(text: str, limit: int = 80) -> str:
+    """把对话输入压成检索词：去 URL/长串噪声，取首行，过短视为寒暄不检索。"""
+    first_line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    compact = " ".join(first_line.replace("http://", " ").replace("https://", " ").split())
+    compact = compact[:limit].strip()
+    return compact if len(compact) >= 6 else ""
 
 
 def _looks_like_alert(text: str) -> bool:
