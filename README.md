@@ -302,12 +302,12 @@ viewer / viewer123
 | `REDIS_URL`                         | Redis 连接串             | `redis://127.0.0.1:16379/0`                                          |
 | `AI_PROVIDER`                       | 大模型供应商             | `mock`，可切换 `ollama` 或 `openai`                              |
 | `OLLAMA_MODEL`                      | 本地模型名               | `evoharness-alert-qwen2.5-7b:latest`                                 |
-| `OPENAI_MODEL`                      | OpenAI-compatible 模型名 | `gpt-4o-mini`                                                        |
+| `OPENAI_MODEL`                      | OpenAI-compatible 模型名 | `gpt-4o-mini`（`docker-compose.yml` 里兜底为 `deepseek-v4-flash-0731`） |
 | `OPENAI_BASE_URL`                    | 兼容网关地址             | `https://api.openai.com/v1`                                     |
 | `OPENAI_API_KEY`                     | 兼容网关密钥             | 空（`AI_PROVIDER=openai` 时必填）                                 |
 | `OPENAI_WIRE_API`                    | 请求形态                 | `chat_completions`，亦可设 `responses`                            |
-| `AI_MAX_TOKENS`                      | 单次生成上限             | 512；推理型模型建议 1024 以上                                      |
-| `AI_TIMEOUT_SECONDS`                 | 单次模型调用超时         | 60；推理型模型建议 120-180                                          |
+| `AI_MAX_TOKENS`                      | 单次生成上限             | 1024（推理型模型会先花 token 思考，512 容易正文为空）              |
+| `AI_TIMEOUT_SECONDS`                 | 单次模型调用超时         | 180（推理型模型实测 20-60 秒，60 秒会误判为失败）                  |
 | `KNOWLEDGE_CHUNK_SIZE`              | 知识库切片长度           | 512 字符                                                               |
 | `KNOWLEDGE_CHUNK_OVERLAP`           | 切片重叠长度             | 64 字符                                                                |
 | `REDIS_MEMORY_TTL_SECONDS`          | Redis 短期记忆过期时间   | 86400 秒，即 1 天                                                      |
@@ -1320,16 +1320,30 @@ OPENAI_MODEL=kimi-k2-0905-preview
 AI_PROVIDER=openai
 OPENAI_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
 OPENAI_API_KEY=<你的 key>
-OPENAI_MODEL=qwen3.8-max
+OPENAI_MODEL=deepseek-v4-flash-0731
 AI_MAX_TOKENS=1024
 AI_TIMEOUT_SECONDS=180
 ```
+
+**模型怎么选（同一提示词、同一网关实测，全链路时间）**：
+
+| 模型 | 延迟 | 完成 token | 严格 JSON | 建议 |
+| --- | --- | --- | --- | --- |
+| `deepseek-v4-flash-0731` | **4.9s（全链路 6.4s）** | **364** | ✅ | **默认推荐**：快且省，思考量最少 |
+| `deepseek-v4.1-flash` | 5.1s | 519 | ✅ | 想要更强推理时的折中 |
+| `qwen3.6-flash` | 6.9s | 1293 | ✅ | 思考链很长，token 不便宜 |
+| `qwen3.8-max` | 16.8s（全链路 25-35s） | 756 | ✅ | 质量最好但慢 4-5 倍 |
+| `qwen3.7-plus` | 23.1s | 1387 | ✅ | 又慢又贵，不推荐 |
+| `qwen3.8-flash` | 10.4s | 884 | ❌ | 正文夹说明文字，会触发 `FALLBACK` 退回模板 |
+
+> 判定 `JSON` 一列用的是项目里的真实解析规则：整段必须是合法 JSON 且四个字段齐全；`qwen3.8-flash` 会多输出解释性文字，需要改成“提取首个 `{...}` 块”才能用。
 
 注意三点：
 
 - 模型名以该网关 `/models` 返回的 `id` 为准（如 `qwen3.8-max` / `qwen3.7-plus` / `deepseek-v4.1-flash`），写错会得到 `model_not_found`。
 - 推理型模型（qwen3.x、deepseek-v4 系列）会先输出 `reasoning_content` 再给正文；`max_tokens` 给小了正文可能是空串，因此默认 `AI_MAX_TOKENS` 建议不低于 1024。
-- 一次 P0 研判（含 RAG + 协作 + 模型）实测约 35 秒；`AI_TIMEOUT_SECONDS` 留到 180 可避免在长推理上误判为 `FALLBACK`。
+- 一次 P0 研判（含 RAG + 协作 + 模型）实测：`qwen3.8-max` 约 35 秒、`deepseek-v4-flash-0731` 约 6.4 秒；`AI_TIMEOUT_SECONDS` 留到 180 可避免在长推理上误判为 `FALLBACK`。
+- 没配 `AI_PROVIDER` 时是 `mock`：启动日志会打印 `AI_PROVIDER=mock：研判结果来自模板文案…`，`GET /api/agent/status` 的 `warning` 字段也会返回同一提示，避免误以为已经接了真模型。
 
 ### 22.2 大窗口下怎么放开
 

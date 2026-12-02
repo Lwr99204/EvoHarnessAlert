@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 411 passed / 3 skipped | harness 9/9 PASS
+> 基线：pytest 414 passed / 3 skipped | harness 8/8 套件 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -117,6 +117,18 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 **验证结果**：pytest 229 passed / 3 skipped | harness 7/7 PASS
 **Commit**: `394eea5` → pushed to `origin/master`
+
+### 2026-12-02：真模型接入（阿里云百炼兼容网关）
+
+提交 `9418948`、`fe328b7`。接 qwen3.8-max 时暴露并修掉 4 个 bug：
+
+1. `accepted_artifact` 为 `safety_review` 时没有 `messages`，提示词静默回落模板 → 回落 `response_proposal`；
+2. SafetyAgent 拿“提示方案”当最终答案要求止血建议，导致 27 轮空转后误标降级 → 提示方案跳过该检查；
+3. `rounds` 记的是事件条数 → 改记真实轮次；
+4. 模型调用超时硬编码 60 秒，推理型模型必然超时 → 新增 `AI_TIMEOUT_SECONDS`（默认 180）。
+
+默认值同时调整：`ai_max_tokens=1024`、`ai_timeout_seconds=180`、compose 兜底模型 `deepseek-v4-flash-0731`（全链路 6.4s）；
+`AI_PROVIDER=mock` 时启动日志与 `GET /api/agent/status.warning` 显式告警，避免误以为已接真模型。
 
 ### 2026-12-02：分支合流（以 master 为基线 + 移植 main 的鉴权修复）
 

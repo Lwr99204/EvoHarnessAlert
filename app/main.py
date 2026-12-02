@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -8,6 +9,9 @@ from app.core.bootstrap import create_schema, seed_data
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.services.tool_queue import get_tool_queue_worker
+
+
+logger = logging.getLogger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -28,7 +32,13 @@ def create_app() -> FastAPI:
             seed_data(db)
         finally:
             db.close()
-        worker = get_tool_queue_worker(get_settings())
+        settings = get_settings()
+        if settings.ai_provider.lower() == "mock":
+            logger.warning(
+                "AI_PROVIDER=mock：研判结果来自模板文案，不会调用大模型。"
+                "如需真实模型请设置 AI_PROVIDER=openai 与 OPENAI_BASE_URL/OPENAI_API_KEY/OPENAI_MODEL 后重启。"
+            )
+        worker = get_tool_queue_worker(settings)
         worker.start()
         app.state.tool_queue_worker = worker
 

@@ -63,10 +63,17 @@ def agent_status(user: Annotated[UserAccount, Depends(current_user)]):
     settings = get_settings()
     provider = settings.ai_provider.lower()
     model = settings.ollama_model if provider == "ollama" else settings.openai_model if provider == "openai" else "mock"
+    if provider == "mock":
+        warning = "AI_PROVIDER=mock：研判结果来自模板文案，不会调用大模型。设置 AI_PROVIDER=openai 与 OPENAI_* 后重启即可接入真实模型。"
+    elif provider == "openai" and not settings.openai_api_key.strip():
+        warning = "AI_PROVIDER=openai 但未配置 OPENAI_API_KEY，研判会降级为模板并在轨迹里记录失败原因。"
+    else:
+        warning = ""
     return {
         "provider": provider,
         "model": model,
         "realModelEnabled": provider in {"ollama", "openai"},
+        "warning": warning,
         # 微调模型资产自检：GGUF/Modelfile 是否就绪、多大、怎么注册进 Ollama
         "finetunedModel": finetuned_model_status(settings),
         "agentFramework": {"requested": settings.agent_framework, "active": "event_driven_multi_agent", "available": ["event_driven_multi_agent"], "fallback": False},
