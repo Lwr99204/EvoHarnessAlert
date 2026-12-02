@@ -5,7 +5,9 @@ pymysql==1.1.1
 cryptography>=42.0.0
 redis==5.2.1
 pydantic-settings==2.7.1
-chromadb==0.5.23
+# chromadb 0.5.x 在 Windows/Python 3.12 上没有 wheel（依赖的 chroma-hnswlib
+# 未提供 cp312 轮子，源码构建需要 MSVC）。用范围约束让 pip 按平台挑可用版本。
+chromadb>=0.5.23,<2.0
 python-multipart==0.0.20
 httpx==0.28.1
 openpyxl==3.1.5

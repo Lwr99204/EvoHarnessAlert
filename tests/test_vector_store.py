@@ -25,6 +25,25 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import Settings
 from app.models.entities import KnowledgeChunk
 
+def _chromadb_available() -> bool:
+    """chromadb 是可选重依赖：缺失时相关用例跳过，而不是整片报红。
+
+    Windows + Python 3.12 上没有 chromadb 0.5.x 的 wheel（依赖的
+    chroma-hnswlib 未提供 cp312 轮子，源码构建需要 MSVC），因此本地
+    开发环境可能装不上；CI 会安装 requirements 中的版本。
+    """
+    try:
+        import chromadb  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+requires_chroma = pytest.mark.skipif(
+    not _chromadb_available(),
+    reason="未安装 chromadb（Windows/py3.12 无 wheel）；CI 安装后运行",
+)
+
 
 @pytest.fixture()
 def db():
@@ -80,6 +99,7 @@ def mock_embeddings():
 
 # ---------------------------------------------------------------- 初始化与状态
 
+@requires_chroma
 def test_store_initializes_with_valid_config(settings):
     """有效配置下 can_embed=True，无 error。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -130,6 +150,7 @@ def test_store_missing_api_key_required_raises(tmp_path):
 
 # ---------------------------------------------------------------- upsert / sync / query
 
+@requires_chroma
 def test_upsert_and_query_returns_hits(db, settings, mock_embeddings):
     """upsert_chunks 写入后 query 能返回命中结果。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -159,6 +180,7 @@ def test_upsert_and_query_returns_hits(db, settings, mock_embeddings):
     assert all(h.content for h in hits)
 
 
+@requires_chroma
 def test_sync_chunks_removes_stale_entries(db, settings, mock_embeddings):
     """sync_chunks 删除不再存在的分块并写入新的。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -201,6 +223,7 @@ def test_sync_chunks_removes_stale_entries(db, settings, mock_embeddings):
     assert "knowledge-chunk-4" in current_ids
 
 
+@requires_chroma
 def test_has_exact_chunk_ids(db, settings, mock_embeddings):
     """has_exact_chunk_ids 精确匹配分块 ID 集合。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -225,6 +248,7 @@ def test_has_exact_chunk_ids(db, settings, mock_embeddings):
     assert store.has_exact_chunk_ids(extra) is False
 
 
+@requires_chroma
 def test_delete_source_removes_matching_entries(db, settings, mock_embeddings):
     """delete_source 按来源删除所有分块。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -252,6 +276,7 @@ def test_delete_source_removes_matching_entries(db, settings, mock_embeddings):
 
 # ---------------------------------------------------------------- embed_texts
 
+@requires_chroma
 def test_embed_texts_calls_openai_api(settings, mock_embeddings):
     """embed_texts 正确调用 OpenAI embeddings 接口并解析返回。"""
     from app.services.vector_store import ChromaKnowledgeStore
@@ -280,6 +305,7 @@ def test_embed_texts_raises_when_disabled(tmp_path):
 
 # ---------------------------------------------------------------- snapshot
 
+@requires_chroma
 def test_snapshot_creates_and_prunes(settings, mock_embeddings):
     """snapshot 创建快照目录并按 keep 数量清理旧快照。"""
     import time
@@ -308,6 +334,7 @@ def test_snapshot_creates_and_prunes(settings, mock_embeddings):
 
 # ---------------------------------------------------------------- KnowledgeService integration
 
+@requires_chroma
 def test_knowledge_service_retrieve_vector_integration(db, settings, mock_embeddings):
     """KnowledgeService._retrieve_vector 通过向量召回返回 SearchResult。"""
     from app.services.knowledge import KnowledgeService
