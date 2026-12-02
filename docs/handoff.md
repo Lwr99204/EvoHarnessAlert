@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 414 passed / 3 skipped | harness 8/8 套件 PASS
+> 基线：pytest 416 passed / 3 skipped | harness 8/8 套件 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -117,6 +117,10 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 **验证结果**：pytest 229 passed / 3 skipped | harness 7/7 PASS
 **Commit**: `394eea5` → pushed to `origin/master`
+
+### 2026-12-02：可验收化（CI / 指标鉴权 / 备份 / 验收清单）
+
+CI 从 `unittest discover`（收集 0 例）改为 `pytest -q`；`/metrics` 新增 `METRICS_TOKEN` 校验（配置后要求 `X-Metrics-Token` 或 Bearer，未配置时启动告警）；新增 `deploy/env.sample`、`scripts/backup_mysql.sh`（容器内 gzip，Windows 无需 gzip）、`scripts/restore_mysql.sh`（恢复到临时库做演练）、`docs/acceptance.md`（30 分钟验收清单）。
 
 ### 2026-12-02：真模型接入（阿里云百炼兼容网关）
 

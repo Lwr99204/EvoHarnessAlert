@@ -1,3 +1,4 @@
+import hmac
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -5,7 +6,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.ingest_auth import require_ingest_auth
 from app.core.security import current_user, require_admin
@@ -260,11 +261,25 @@ def admin_ingest_alert(
 
 
 @router.get("/metrics")
-def prometheus_metrics(db: Annotated[Session, Depends(get_db)]):
+def prometheus_metrics(
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
     """Prometheus 抓取端点：暴露核心业务指标（text/plain OpenMetrics 格式）。
 
-    无需鉴权，供 Prometheus scrape 使用。生产环境建议通过网络策略限制访问。
+    配置了 ``METRICS_TOKEN`` 时要求 ``X-Metrics-Token`` 或 ``Authorization: Bearer``；
+    未配置时不校验（只在显式设置后才 fail closed，避免破坏本地演示与默认 scrape 配置）。
     """
+    expected = (settings.metrics_token or "").strip()
+    if expected:
+        provided = (request.headers.get("x-metrics-token") or "").strip()
+        if not provided:
+            authorization = (request.headers.get("authorization") or "").strip()
+            if authorization.lower().startswith("bearer "):
+                provided = authorization[7:].strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            raise HTTPException(401, "Prometheus 抓取需要有效的 METRICS_TOKEN")
     # 告警计数按 severity 分组
     alert_counts = dict(
         db.query(AlertEvent.severity, func.count(AlertEvent.id))

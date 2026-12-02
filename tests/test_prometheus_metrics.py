@@ -60,6 +60,11 @@ def _make_client():
     return TestClient(app), settings
 
 
+def _metrics_status(client, headers=None):
+    """直接打 /metrics 并返回状态码，避免被 401 文本干扰断言。"""
+    return client.get("/metrics", headers=headers or {}).status_code
+
+
 class TestPrometheusMetrics:
     def test_metrics_endpoint_returns_200(self):
         client, _ = _make_client()
@@ -148,3 +153,28 @@ class TestPrometheusMetrics:
         client, _ = _make_client()
         resp = client.get("/metrics")
         assert resp.status_code == 200
+
+
+class TestMetricsTokenGuard:
+    def test_requires_header_token_when_configured(self):
+        client, settings = _make_client()
+        os.environ["METRICS_TOKEN"] = "metrics-secret"
+        from app.core.config import get_settings
+
+        get_settings.cache_clear()
+        try:
+            assert _metrics_status(client) == 401
+            assert _metrics_status(client, {"X-Metrics-Token": "wrong"}) == 401
+            assert _metrics_status(client, {"X-Metrics-Token": "metrics-secret"}) == 200
+            assert _metrics_status(client, {"Authorization": "Bearer metrics-secret"}) == 200
+        finally:
+            os.environ.pop("METRICS_TOKEN", None)
+            get_settings.cache_clear()
+
+    def test_open_when_token_not_configured(self):
+        client, _ = _make_client()
+        os.environ.pop("METRICS_TOKEN", None)
+        from app.core.config import get_settings
+
+        get_settings.cache_clear()
+        assert _metrics_status(client) == 200

@@ -50,6 +50,9 @@ EvoHarnessAlert 是一个面向生产环境的多 Agent 告警研判与处置平
 
 ## 1. 项目简介与简历写法
 
+**想立刻确认它能跑？** 三步：`cp deploy/env.sample .env` → 填 `INGEST_SHARED_SECRET` → `docker compose up -d --build`，然后按 [docs/acceptance.md](docs/acceptance.md) 的 30 分钟清单逐条验收（鉴权、全链路、多租户、指标、备份恢复）。
+备份/恢复各一条命令：`bash scripts/backup_mysql.sh`、`bash scripts/restore_mysql.sh`（恢复到临时库做演练，不动现网）。
+
 一句话项目定位：EvoHarnessAlert 是一个基于事件驱动黑板式多 Agent 的告警研判平台，用于把生产告警转化为带证据链的值班报告，并在 P0/P1 场景下触发通知和后续处置流程。
 
 简历可以这样写：
@@ -308,6 +311,8 @@ viewer / viewer123
 | `OPENAI_WIRE_API`                    | 请求形态                 | `chat_completions`，亦可设 `responses`                            |
 | `AI_MAX_TOKENS`                      | 单次生成上限             | 1024（推理型模型会先花 token 思考，512 容易正文为空）              |
 | `AI_TIMEOUT_SECONDS`                 | 单次模型调用超时         | 180（推理型模型实测 20-60 秒，60 秒会误判为失败）                  |
+| `INGEST_AUTH_MODE`                   | 接入鉴权模式             | `token`（另可 `hmac` / `none`）；密钥为空时 fail closed 503        |
+| `METRICS_TOKEN`                      | `/metrics` 抓取令牌      | 空（不校验）；设置后要求 `X-Metrics-Token` 或 `Authorization: Bearer` |
 | `KNOWLEDGE_CHUNK_SIZE`              | 知识库切片长度           | 512 字符                                                               |
 | `KNOWLEDGE_CHUNK_OVERLAP`           | 切片重叠长度             | 64 字符                                                                |
 | `REDIS_MEMORY_TTL_SECONDS`          | Redis 短期记忆过期时间   | 86400 秒，即 1 天                                                      |

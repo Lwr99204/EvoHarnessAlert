@@ -33,6 +33,8 @@ def create_app() -> FastAPI:
         finally:
             db.close()
         settings = get_settings()
+        if not (settings.metrics_token or "").strip():
+            logger.warning("METRICS_TOKEN 未配置：/metrics 对任意来源开放，生产环境请设置抓取令牌。")
         if settings.ai_provider.lower() == "mock":
             logger.warning(
                 "AI_PROVIDER=mock：研判结果来自模板文案，不会调用大模型。"

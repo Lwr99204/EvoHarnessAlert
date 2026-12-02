@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     ingest_auth_mode: str = "token"
     ingest_shared_secret: str = ""
     ingest_hmac_window_seconds: int = 300
+    metrics_token: str = ""  # /metrics 抓取令牌；为空表示不校验（仅建议本机/内网演示）
 
     # 兼容旧配置：设置 WEBHOOK_AUTH_TOKEN 等价于 token 模式的共享密钥，
     # 且额外接受 Authorization: Bearer <token> 头。

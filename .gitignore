@@ -12,3 +12,6 @@ data/chroma/
 target/
 .DS_Store
 .upstream/
+
+# 备份产物（结构留目录，内容不入库）
+backups/*.sql.gz

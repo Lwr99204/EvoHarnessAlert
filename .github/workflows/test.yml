@@ -23,7 +23,8 @@ jobs:
       - name: Run tests
         env:
           AI_PROVIDER: mock
+          AGENT_RUNTIME_MODE: autonomous
           DATABASE_URL: sqlite:///./target/ci-test.sqlite3
-          REDIS_URL: redis://127.0.0.1:6379/15
+          REDIS_URL: redis://127.0.0.1:1/0
           KNOWLEDGE_VECTOR_ENABLED: "false"
-        run: python -m unittest discover -s tests
+        run: python -m pytest -q
