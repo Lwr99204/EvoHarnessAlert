@@ -1,7 +1,8 @@
 # EvoHarnessAlert 开发交接文档
 
-> 最后更新：2026-12-01
-> 基线：pytest 224 passed / 3 skipped | harness 7/7 PASS
+> 最后更新：2026-12-02
+> 基线：pytest 377 passed / 3 skipped | harness 8/8 PASS
+> 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
 ## 环境准备
@@ -21,8 +22,8 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 # 验证基线
 .venv\Scripts\python.exe -m compileall app scripts tests -q
-.venv\Scripts\python.exe -m pytest -q          # 期望 224 passed, 3 skipped
-.venv\Scripts\python.exe -m app.harness.runner  # 期望 7/7 PASS
+.venv\Scripts\python.exe -m pytest -q          # 期望 377 passed, 3 skipped
+.venv\Scripts\python.exe -m app.harness.runner  # 期望 8/8 PASS
 ```
 
 ## 关键决策（不得回退）
@@ -35,6 +36,10 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 - 文档与实现保持一致，不宣称未接线的能力
 - 口令存储使用 PBKDF2-HMAC-SHA256 + 随机 salt（标准库，零新依赖）
 - viewer 种子账号只赋予 `ROLE_VIEWER`，不再给管理员角色
+- 主链路研判默认走自主 Agent 协作（`AGENT_RUNTIME_MODE=autonomous`）：RAG 证据只来自真实检索，
+  轨迹里出现的知识条目必须是 `KnowledgeService.retrieve()` 实际召回的结果；`rules` 模式仅用于排障基线
+- 安全门控必须作用于模型**生成的内容**，不能只审模板文案；被拦下的内容不得写进值班摘要
+- Redis 不可用时记忆层必须熔断降级（connect_timeout 0.5s + 30s 熔断窗口），不允许把接入耗时拖到秒级
 
 ## 待办路线
 
@@ -72,7 +77,17 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | 1 | Docker Compose 集成验收 | ✅ 完成 | Dockerfile HEALTHCHECK + compose Redis healthcheck + harness 套件（8/8 PASS） |
 | 2 | SMTP 通知真实发送 | ✅ 完成 | tools.py + test_queue_notifications.py（3 new SMTP tests，共 17 tests） |
 | 3 | Prometheus metrics 端点 | ✅ 完成 | routes.py GET /metrics + test_prometheus_metrics.py（9 tests） |
-| 4 | 多租户 tenant_id 隔离 | ✅ 完成 | entities tenant_id + alerting 写入 + report 过滤 + DTO tenantId + test_multi_tenant.py（9 tests） |
+| 4 | 多租户 tenant_id 隔离 | ⚠️ 部分完成 | 已按租户打标与过滤，但 `UserAccount` 无 tenant 绑定、不传 `?tenant_id=` 仍返回全量，属「打标签」而非真隔离（见阶段 5） |
+
+### 阶段 5：把「声称的能力」接到主链路上（2026-12-02 评审发现）
+
+| # | 任务 | 状态 | 备注 |
+|---|------|------|------|
+| 1 | 自主 Agent 接线（Context/Response/Safety 跑在 webhook 链路上） | ✅ 完成 | `AlertIngestService._collaborate()` + `run_autonomous_turn()` + `test_autonomous_wiring.py` |
+| 2 | RAG 真实进入证据链（不再由 `KnowledgeAgent 完成` 假装） | ✅ 完成 | `alerting.py` 证据合并 + `handling_steps()` 按真实召回标记 |
+| 3 | 安全门控作用于模型生成内容 | ✅ 完成 | `coordinator.review_agent_output()` 抽为纯函数，两条链路共用 |
+| 4 | 租户真隔离（身份绑定租户 + 越权拒绝） | ⬜ 待做 | 需 `UserAccount.tenant_id`、登录态注入租户、查询强制过滤 |
+| 5 | `tenant_id` 迁移脚本（现靠 `create_all`，老库升级会报列不存在） | ⬜ 待做 | 需 Alembic 或幂等 DDL |
 
 ## 已完成改动记录
 
@@ -99,6 +114,25 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 **验证结果**：pytest 229 passed / 3 skipped | harness 7/7 PASS
 **Commit**: `394eea5` → pushed to `origin/master`
+
+### 2026-12-02：分支合流（以 master 为基线 + 移植 main 的鉴权修复）
+
+`main` 与 `origin/master` 无共同祖先（家里重开仓库导致），最终取 master 为基线，
+旧历史保留在分支 `archive/main-pre-merge`(11e6771)。
+
+| Commit | 改动 |
+|--------|------|
+| `5573575` | 接入鉴权统一为 fail closed：`app/core/ingest_auth.py`（token/hmac，密钥缺失 503）、删掉 `security.py` 的 fail-open 实现、`tests/conftest.py` 默认关闭鉴权、`test_security.py` 三条契约改写 |
+| `d50521b` | `app/static/admin.js` 全量 HTML 转义（存储型 XSS），投递改走 `/api/admin/alerts/ingest` |
+| `21af767` | `test_vector_store.py` 加 `requires_chroma` 跳过、`requirements.txt` 放宽 chromadb 版本（Windows/py3.12 无 0.5.23 依赖 wheel） |
+| `3e4732c` | 主链路接入自主 Agent 协作，RAG 证据与安全门控生效（见阶段 5） |
+
+### 2026-12-02：主链路接线的实现要点
+
+- `_collaborate()` 失败一律降级为规则研判并写入 `collaboration.error`，绝不阻断告警落库；
+- 协作 prompt 先过 `PrivacySanitizer`，否则手机号/密钥会随 prompt 外发；
+- `agent_runtime_mode=rules` 可整段关闭协作，用于对照排查；
+- Redis 熔断把单次研判从 22s 降到 0.6s（首次）/0.004s（熔断后），全套测试从 371s 降到 11s。
 
 ## 简历写法参考
 
