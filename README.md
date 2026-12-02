@@ -1079,6 +1079,27 @@ curl -u admin:admin123 http://127.0.0.1:8080/api/admin/incidents
 # 8080 被占用时用 APP_HOST_PORT=18080 docker compose up -d --build，后续 curl 端口同步改
 ```
 
+### 多租户与权限
+
+账号表自带 `tenant_id`（默认 `default`），列表接口按登录身份收敛，不再"不传参数就看全量"：
+
+| 场景 | 结果 |
+|------|------|
+| 值班员 `viewer` 读告警/事件 | 只返回本租户 |
+| 值班员带 `?tenant_id=其他租户` | 403（越权明确拒绝，不是返回空列表） |
+| 管理员不带参数 | 仍只看本租户（默认不越权） |
+| 管理员带 `?tenant_id=acme` / `?tenant_id=*` | 指定租户 / 全部租户 |
+| 确认、解决、写备注 | 仅管理员，且只能动本租户的事件；跨租户按 404 处理，避免探测数据是否存在 |
+
+```bash
+# 租户视角：管理员跨租户巡检
+curl -u admin:admin123 'http://127.0.0.1:8080/api/admin/incidents?tenant_id=*'
+# 值班员越权：403
+curl -u viewer:viewer123 'http://127.0.0.1:8080/api/admin/incidents?tenant_id=acme'
+```
+
+历史库升级不需要手工迁移：启动时会幂等补 `tenant_id` 列，并把早期误授管理员角色的 `viewer` 账号收回 `ROLE_VIEWER`（见 `app/core/schema_migrations.py`）。
+
 当前项目已经提供一份中文 mock 评测集：`app/rag_eval/alert_eval_cases_zh.json`，包含 100 条 case，覆盖团购服务、优惠券核销、支付、订单、门店、配送、会员卡、主机资源、发布变更和数据延迟。示例 case：
 
 ```json
