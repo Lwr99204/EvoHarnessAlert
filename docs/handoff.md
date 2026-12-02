@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 416 passed / 3 skipped | harness 8/8 套件 PASS
+> 基线：pytest 418 passed / 3 skipped | harness 8/8 套件 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -22,7 +22,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 # 验证基线
 .venv\Scripts\python.exe -m compileall app scripts tests -q
-.venv\Scripts\python.exe -m pytest -q          # 期望 411 passed, 3 skipped
+.venv\Scripts\python.exe -m pytest -q          # 期望 418 passed, 3 skipped
 .venv\Scripts\python.exe -m app.harness.runner  # 期望 8/8 PASS
 ```
 
@@ -150,7 +150,10 @@ CI 从 `unittest discover`（收集 0 例）改为 `pytest -q`；`/metrics` 新�
 | `2c7f856` | README 补多租户与权限说明 |
 | `c28dc74` | checkpoint 断点续跑 + 崩溃自动重试 + 管理端重研判入口 |
 | `d89b84f` | 对话链路 RAG 接线（`chat_rag_enabled` 开关，6 个用例） |
-| 本条 | 真模型接入可用性：`AI_TIMEOUT_SECONDS` 可配、提示词回落到候选方案、SafetyAgent 不再审"提示方案"、`rounds` 改真实轮次 |
+| `9418948` | 真模型接入可用性：`AI_TIMEOUT_SECONDS` 可配、提示词回落到候选方案、SafetyAgent 不再审"提示方案"、`rounds` 改真实轮次 |
+| `7150067` | 模型选型实测表，默认切 `deepseek-v4-flash-0731`；mock 模式启动告警 |
+| `c94d777` | 可验收化：CI 真跑 pytest、`/metrics` 抓取令牌、`deploy/env.sample`、备份/恢复脚本、`docs/acceptance.md` |
+| 本条 | 控制台协作轨迹可视化 + 真流式对话：SSE 真增量、状态事件、空流兜底、任务详情「协作记录」结构化 |
 
 ### 2026-12-02：主链路接线的实现要点
 
@@ -158,6 +161,21 @@ CI 从 `unittest discover`（收集 0 例）改为 `pytest -q`；`/metrics` 新�
 - 协作 prompt 先过 `PrivacySanitizer`，否则手机号/密钥会随 prompt 外发；
 - `agent_runtime_mode=rules` 可整段关闭协作，用于对照排查；
 - Redis 熔断把单次研判从 22s 降到 0.6s（首次）/0.004s（熔断后），全套测试从 371s 降到 11s。
+
+### 2026-12-02（当天下班前）：控制台可视化 + 真流式对话
+
+- `app/services/ai.py` 新增 `_openai_stream_chat()`：直连 `/chat/completions` 的 `stream=true`，只透出 `delta.content`（丢弃 `reasoning_content`），流式失败自动回退非流式；
+- `app/services/chat.py`：先发 `status` 事件（多 Agent 研判需 10~20s），研判用 `asyncio.to_thread` 跑、不阻塞事件循环；一个 token 都没吐时先非流式补一次、再退回规则候选，前端永不空白；
+- 推理型模型把预算全花在思考上会导致正文为空，`_chat_completion` 预算阶梯改为 3 档（base → 2× → 3×，上限 6144），默认 `AI_MAX_TOKENS` 提升到 4096；
+- 控制台新增「AI 对话」视图（SSE 流式气泡 + 意图/级别/知识来源 chips），告警详情「协作记录」tab 改为结构化渲染（轮次/任务/产物/安全审查/知识块/模型输出/原始 JSON）；
+- 新增 `tests/test_chat_stream_fallback.py`（2 例：空流补全、补全失败回落规则候选）。
+
+**已知遗留**（回家继续从这里开始）：
+
+1. 首 token 仍要 20~35s —— 时间花在流式开始前的多 Agent 研判上，`status` 事件只是缓解感知；想更快可让对话链路跳过协作（`agent_runtime_mode=rules` 仅用于对照）或把研判与流式改成并行（先流式规则稿，再用模型改写）。
+2. `scripts/check_frontend.py` 尚未在本轮改动后复跑（需先 `python -m http.server 8091 -d app/static`）。
+3. 浏览器端 `target/verify_console.py`（Playwright）已能验证协作 tab；流式采样偶发把「整段渲染」当首 token，测量口径待收敛。
+4. 昨天的 `c94d777` 与本条需一起推送（本机代理 7890 关闭时要走直连或恢复代理）。
 
 ## 简历写法参考
 

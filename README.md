@@ -309,7 +309,7 @@ viewer / viewer123
 | `OPENAI_BASE_URL`                    | 兼容网关地址             | `https://api.openai.com/v1`                                     |
 | `OPENAI_API_KEY`                     | 兼容网关密钥             | 空（`AI_PROVIDER=openai` 时必填）                                 |
 | `OPENAI_WIRE_API`                    | 请求形态                 | `chat_completions`，亦可设 `responses`                            |
-| `AI_MAX_TOKENS`                      | 单次生成上限             | 1024（推理型模型会先花 token 思考，512 容易正文为空）              |
+| `AI_MAX_TOKENS`                      | 单次生成上限             | 2048（推理型模型会先花 token 思考，1024 也可能正文为空）           |
 | `AI_TIMEOUT_SECONDS`                 | 单次模型调用超时         | 180（推理型模型实测 20-60 秒，60 秒会误判为失败）                  |
 | `INGEST_AUTH_MODE`                   | 接入鉴权模式             | `token`（另可 `hmac` / `none`）；密钥为空时 fail closed 503        |
 | `METRICS_TOKEN`                      | `/metrics` 抓取令牌      | 空（不校验）；设置后要求 `X-Metrics-Token` 或 `Authorization: Bearer` |
@@ -1326,7 +1326,7 @@ AI_PROVIDER=openai
 OPENAI_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
 OPENAI_API_KEY=<你的 key>
 OPENAI_MODEL=deepseek-v4-flash-0731
-AI_MAX_TOKENS=1024
+AI_MAX_TOKENS=4096
 AI_TIMEOUT_SECONDS=180
 ```
 
@@ -1346,7 +1346,7 @@ AI_TIMEOUT_SECONDS=180
 注意三点：
 
 - 模型名以该网关 `/models` 返回的 `id` 为准（如 `qwen3.8-max` / `qwen3.7-plus` / `deepseek-v4.1-flash`），写错会得到 `model_not_found`。
-- 推理型模型（qwen3.x、deepseek-v4 系列）会先输出 `reasoning_content` 再给正文；`max_tokens` 给小了正文可能是空串，因此默认 `AI_MAX_TOKENS` 建议不低于 1024。
+- 推理型模型（qwen3.x、deepseek-v4 系列）会先输出 `reasoning_content` 再给正文；`max_tokens` 给小了正文可能是空串，因此默认 `AI_MAX_TOKENS=4096`。即便如此，代码在 `finish_reason=length` 且正文为空时会按 2 倍额度自动重试一次（上限 4096），并对 `/chat/stream` 使用真实 SSE 增量输出。
 - 一次 P0 研判（含 RAG + 协作 + 模型）实测：`qwen3.8-max` 约 35 秒、`deepseek-v4-flash-0731` 约 6.4 秒；`AI_TIMEOUT_SECONDS` 留到 180 可避免在长推理上误判为 `FALLBACK`。
 - 没配 `AI_PROVIDER` 时是 `mock`：启动日志会打印 `AI_PROVIDER=mock：研判结果来自模板文案…`，`GET /api/agent/status` 的 `warning` 字段也会返回同一提示，避免误以为已经接了真模型。
 

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -25,7 +26,7 @@ from app.agents.harness import AlertAgentHarness
 from app.core.config import Settings
 from app.models.entities import UserAccount
 from app.schemas.dtos import ChatRequest, ChatStreamEvent
-from app.services.ai import AiClient
+from app.services.ai import AiClient, split_text
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +45,14 @@ class ChatService:
         intent/severity/traceId/assessment 摘要，使前端可在流式输出
         开始前就展示研判元数据（严重级别、意图、轨迹链接）。
         """
-        # 1) 业务编排：脱敏、运行时研判、记忆、轨迹
-        outcome = self.agent_harness.run(user, request)
+        # 0) 先给一个状态事件：多 Agent 研判需要若干秒，避免前端长时间空白
+        yield sse("status", {"type": "status", "content": "正在检索知识库并完成多 Agent 研判…"})
+
+        # 1) 业务编排：脱敏、运行时研判、记忆、轨迹。
+        # 放线程里跑，事件循环才能及时把上面的状态事件刷给客户端。
+        outcome = await asyncio.to_thread(self.agent_harness.run, user, request)
+
+        yield sse("status", {"type": "status", "content": "研判完成，正在生成回答…"})
 
         # 2) meta 事件：告知客户端会话 ID（多轮对话要回传）
         yield sse("meta", ChatStreamEvent(type="meta", sessionId=outcome.session_id).model_dump())
@@ -68,16 +75,41 @@ class ChatService:
         assistant: list[str] = []
         try:
             async for token in self.ai.stream(outcome.response_messages):
+                if not token:
+                    continue
                 assistant.append(token)
                 yield sse("token", ChatStreamEvent(type="token", sessionId=outcome.session_id, content=token).model_dump())
-        except Exception as exc:  # 流式失败：记录日志，客户端仍能收到 done 正常收尾
+        except Exception as exc:  # 流式失败：记录日志，稍后走兜底
             logger.warning("对话流式输出失败 session=%s: %s", outcome.session_id, exc, exc_info=True)
+
+        # 3.5) 兜底：推理型模型可能把预算全花在思考上导致一个 token 都没有。
+        # 先试非流式补一次（内部自带预算阶梯），再退到规则候选文案，保证前端不空白。
+        if not assistant:
+            fallback = await self._fallback_reply(outcome)
+            for piece in split_text(fallback, 24):
+                assistant.append(piece)
+                yield sse("token", ChatStreamEvent(type="token", sessionId=outcome.session_id, content=piece).model_dump())
 
         # 4) 完整回复写回会话记忆（空回复不写，避免污染历史）
         if assistant:
             self.agent_harness.save_assistant_message(user, outcome.session_id, "".join(assistant))
 
         yield sse("done", ChatStreamEvent(type="done", sessionId=outcome.session_id).model_dump())
+
+    async def _fallback_reply(self, outcome) -> str:
+        """流式为空时的兜底文本：优先非流式补一次，其次规则候选，最后给可读提示。"""
+        try:
+            text = await self.ai.complete(outcome.response_messages)
+            if text.strip():
+                return text
+        except Exception as exc:  # noqa: BLE001 - 兜底失败不应中断 SSE
+            logger.warning("流式兜底补全失败 session=%s: %s", outcome.session_id, exc)
+        messages = outcome.response_messages or []
+        if messages and messages[-1].role == "assistant" and messages[-1].content.strip():
+            return messages[-1].content
+        return "AI 服务暂时没有返回内容，请稍后重试；初步研判已记录在左侧轨迹里。"
+
+
 
 
 def sse(event: str, data: dict) -> str:

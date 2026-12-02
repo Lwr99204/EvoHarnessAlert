@@ -152,4 +152,83 @@ document.addEventListener('keydown',event=>{
     tabs[next].click();document.querySelectorAll('[role=tab]')[next].focus();
   }
 });
+
+const chat = {session: null, log: [], busy: false};
+const chatEmpty = '<div class="chat-empty"><strong>描述一个现象开始排查</strong><p>例如「订单支付成功率跌到 92%，错误码 504 集中在 payment-gateway」。</p></div>';
+function chatEscape(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function knowledgeChips(trace) {
+  const items = trace?.knowledge || [];
+  if (!items.length) return '';
+  return `<div class="chat-knowledge">${items.map(i => `<span class="chip"><em>${chatEscape(String(i.source || '').replace(/^知识库\//, ''))}</em>${chatEscape(i.score ?? '')}</span>`).join('')}</div>`;
+}
+function renderChatLog() {
+  const log = $('chatLog'); if (!log) return;
+  if (!chat.log.length) { log.innerHTML = chatEmpty; return; }
+  log.innerHTML = chat.log.map(m => {
+    if (m.role === 'user') return `<article class="chat-msg user"><div class="chat-bubble">${chatEscape(m.text)}</div></article>`;
+    const trace = m.trace;
+    const meta = trace ? `<div class="chat-trace"><span class="chip"><em>意图</em>${chatEscape(trace.intent || '—')}</span><span class="chip"><em>级别</em>${chatEscape(trace.severity || '—')}</span>${trace.traceId ? `<a class="chip link" href="/api/admin/agent-traces" target="_blank" rel="noopener"><em>轨迹</em>#${chatEscape(trace.traceId)}</a>` : ''}</div>${knowledgeChips(trace)}` : '';
+    const pending = m.pending && !m.text;
+    const status = pending && m.status ? `<div class="chat-status"><span class="spinner"></span>${chatEscape(m.status)}</div>` : '';
+    return `<article class="chat-msg assistant"><div class="chat-bubble ${m.pending ? 'streaming' : ''}">${chatEscape(m.text || '')}${m.pending && m.text ? '<span class="cursor"></span>' : ''}</div>${status}${meta}</article>`;
+  }).join('');
+  log.scrollTop = log.scrollHeight;
+}
+function handleSseBlock(block, entry) {
+  let event = 'message', data = '';
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) data += line.slice(5).trim();
+  }
+  if (!data) return;
+  let payload; try { payload = JSON.parse(data); } catch { return; }
+  if (event === 'meta' && payload.sessionId) chat.session = payload.sessionId;
+  else if (event === 'trace') { entry.trace = payload; renderChatLog(); }
+  else if (event === 'status') { entry.status = payload.content || ''; renderChatLog(); }
+  else if (event === 'token') { entry.status = ''; entry.text += payload.content || ''; renderChatLog(); }
+}
+async function streamChat(message) {
+  if (!state.connected) { notify('请先点右上角「连接后端」登录后再对话', true); return; }
+  if (chat.busy) return;
+  chat.busy = true; $('chatSend').disabled = true;
+  const entry = {role: 'assistant', text: '', trace: null, status: '', pending: true};
+  chat.log.push({role: 'user', text: message}, entry);
+  renderChatLog();
+  try {
+    const response = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', ...(api.token ? {Authorization: `Basic ${api.token}`} : {})},
+      body: JSON.stringify({message, sessionId: chat.session}),
+    });
+    if (!response.ok) throw new Error(response.status === 401 ? '认证失败（401），请重新连接账号' : `请求失败（${response.status}）`);
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      let index;
+      while ((index = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, index); buffer = buffer.slice(index + 2);
+        handleSseBlock(block, entry);
+      }
+    }
+  } catch (error) {
+    entry.text += `\n[连接中断：${error.message}]`;
+    notify(error.message, true);
+  } finally {
+    entry.pending = false; chat.busy = false; $('chatSend').disabled = false;
+    renderChatLog();
+  }
+}
+$('chatForm').onsubmit = event => {
+  event.preventDefault();
+  const text = $('chatInput').value.trim(); if (!text) return;
+  $('chatInput').value = '';
+  streamChat(text);
+};
+$('chatInput').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); $('chatForm').requestSubmit(); }
+});
+
 icons();load();

@@ -51,7 +51,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-deepseek-v4-flash-0731}
       OPENAI_WIRE_API: ${OPENAI_WIRE_API:-chat_completions}
-      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-1024}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-4096}
       AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-180}
       DATABASE_URL: mysql+pymysql://evoalert:evoalert@mysql:3306/evoharness_alert?charset=utf8mb4
       REDIS_URL: redis://redis:6379/0

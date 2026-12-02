@@ -8,6 +8,8 @@ const badge = value => `<span class="badge ${['P0','P1','P2','P3','OPEN','ACKNOW
 const empty = (heading, body, retry=false) => `<div class="empty">${icon('inbox')}<strong>${esc(heading)}</strong><p>${esc(body)}</p>${retry?'<button data-retry>重新加载</button>':''}</div>`;
 export function notify(text, error=false) { $('notice').textContent=text; $('notice').className=error?'notice-error':''; }
 export function render() {
+  if(state.view==='chat'){ renderChatView(); return; }
+  $('chatPane').hidden=true; document.querySelector('.content').hidden=false; $('stats').hidden=false;
   const dataset=state.view==='dataset', f=currentFilters(), list=filteredItems();
   f.page=Math.max(1,Math.min(f.page,Math.ceil(list.length/PAGE_SIZE)||1));
   const page=list.slice((f.page-1)*PAGE_SIZE,f.page*PAGE_SIZE);
@@ -41,6 +43,45 @@ export function render() {
   $('pagination').innerHTML=`<span>每页 ${PAGE_SIZE} 条 · ${list.length?((f.page-1)*PAGE_SIZE+1):0}–${Math.min(f.page*PAGE_SIZE,list.length)} / ${list.length}</span><div><button class="icon-button" data-page="-1" aria-label="上一页" title="上一页" ${f.page===1?'disabled':''}>${icon('chevron-left')}</button><span>${f.page} / ${Math.max(1,Math.ceil(list.length/PAGE_SIZE))}</span><button class="icon-button" data-page="1" aria-label="下一页" title="下一页" ${f.page*PAGE_SIZE>=list.length?'disabled':''}>${icon('chevron-right')}</button></div>`;
   renderDetail(); icons();
 }
+const pct = value => Number.isFinite(Number(value)) ? `${Math.round(Number(value)*100)}%` : '—';
+const sourceName = value => String(value || '').replace(/^知识库\//, '');
+const STEP_TONE = {'完成':'ok','驳回':'warn','降级':'warn','等待':'muted'};
+function collabChips(trace) {
+  const summary = trace.collaborationSummary || {}, assessment = trace.assessment || {};
+  const collab = assessment.collaboration || {};
+  const global = assessment.safetyReview || {};
+  const chips = [
+    ['轮次', summary.rounds ?? collab.rounds ?? 0],
+    ['任务', summary.totalTasks ?? 0],
+    ['产物', summary.totalArtifacts ?? 0],
+    ['模型', assessment.modelStatus || '未调用'],
+    ['安全审查', global.approved === false ? '已拦截' : global.approved === true ? '通过' : '未审查'],
+  ];
+  if (collab.degraded) chips.push(['状态', '降级采纳']);
+  return `<div class="collab-chips">${chips.map(([k,v]) => `<span class="chip"><em>${esc(k)}</em>${esc(v)}</span>`).join('')}</div>`;
+}
+function knowledgeBlock(trace) {
+  const items = trace.retrievedKnowledge || [];
+  if (!items.length) return '';
+  return `<div class="collab-block"><div class="fact-label">知识库召回 · ${items.length} 条</div><ul class="knowledge-list">${items.map(item => `<li><div><strong>${esc(sourceName(item.source) || '未标注来源')}</strong><span class="score">${esc(item.score ?? '—')}</span></div><p>${esc((item.quote || item.content || '').slice(0, 220))}</p></li>`).join('')}</ul></div>`;
+}
+function safetyBlock(trace) {
+  const review = trace.safetyReview || {};
+  if (!review.reason && review.approved === undefined) return '';
+  const blocked = (review.blockedActions || []).map(x => `<code>${esc(x)}</code>`).join(' ');
+  return `<div class="collab-block"><div class="fact-label">安全审查</div><p>${review.approved === false ? '<span class="badge p0">已拦截</span>' : '<span class="badge p3">通过</span>'} ${esc(review.reason || '')}</p>${blocked ? `<div class="fact-label">命中动作</div><p>${blocked}</p>` : ''}</div>`;
+}
+function collaborationView(trace) {
+  const steps = trace.agentSteps || [];
+  const summary = trace.collaborationSummary || {};
+  const timeline = steps.length
+    ? `<ol class="timeline collab-timeline">${steps.map(s => `<li><span class="timeline-dot ${STEP_TONE[s.status] || ''}"></span><div class="step-head"><strong>${esc(s.agent || 'Agent')}</strong>${s.status ? `<span class="badge ${s.status === '驳回' ? 'p1' : s.status === '完成' ? 'p3' : ''}">${esc(s.status)}</span>` : ''}${s.confidence != null ? `<span class="muted">置信度 ${esc(pct(s.confidence))}</span>` : ''}</div><p>${esc(s.action || '')}</p></li>`).join('')}</ol>`
+    : empty('暂无协作步骤', '该轨迹没有记录 Agent 步骤。');
+  const response = trace.responseContent
+    ? `<details class="collab-response"><summary>本次模型输出（候选研判）</summary><pre>${esc(trace.responseContent)}</pre></details>` : '';
+  const raw = `<details class="collab-raw"><summary>原始轨迹 JSON</summary><pre>${esc(JSON.stringify(trace, null, 2))}</pre></details>`;
+  return `<div class="tab-heading"><h3>后端协作轨迹</h3><span class="muted">${steps.length} 步 · ${summary.rounds || 0} 轮</span></div>${collabChips(trace)}${timeline}${knowledgeBlock(trace)}${safetyBlock(trace)}${response}${raw}`;
+}
 export function renderDetail() {
   const x=selected();
   if(!x || state.loading || (state.error&&isLive())) { $('detail').innerHTML=empty('选择一条告警','查看研判结果与处置记录');icons();return; }
@@ -58,12 +99,26 @@ export function renderDetail() {
     body+=x.toolSnapshots.map((ev,i)=>`<details class="evidence" data-evidence-id="${esc(ev.id)}"><summary><span class="evidence-number">${String(i+1).padStart(2,'0')}</span><div><strong>${esc(ev.label || TOOL[ev.tool.split('.')[0]] || ev.tool)}</strong><span>${esc(ev.result?.summary || ev.error || '无返回结果')}</span></div>${badge(ev.status==='MISSING'?'待补充':ev.status)}${icon('chevron-down')}</summary><div class="evidence-body"><div class="fact-label">引用编号</div><code>${esc(ev.id)}</code><div class="fact-label">时间窗口</div><p>${esc(time(ev.request?.from))} → ${esc(time(ev.request?.to))}</p><div class="fact-label">来源</div><p>${esc(ev.source)}</p><pre>${esc(JSON.stringify(ev.result || {},null,2))}</pre></div></details>`).join('') || empty('暂无工具证据',live?'当前接口未返回取证快照，不生成模拟证据。':'此告警尚未附带取证结果。');
     if(ex?.artifact.gaps.length) body+=`<div class="gap-note"><strong>缺失 / 冲突证据</strong><p>${esc(ex.artifact.gaps.join('；'))}</p></div>`;
   } else if(state.tab==='flow') {
-    const steps=x.businessContext?.nextSteps || ex?.taskPlan || x.trace?.agentSteps || [];
-    body=`<div class="tab-heading"><h3>${ex?'预期流程 · 非实际执行':'后端协作轨迹'}</h3><span class="muted">${steps.length} 步</span></div><ol class="timeline">${steps.map(s=>`<li><span class="timeline-dot"></span>${typeof s==='string'?`<strong>${esc(s)}</strong>`:`<strong>${esc(s.agent || s.name || 'Agent 协作记录')}</strong><pre>${esc(JSON.stringify(s,null,2))}</pre>`}</li>`).join('')}</ol>${!steps.length?empty('暂无执行轨迹','仅展示后端实际返回的 Agent 步骤。'):''}`;
+    if(live && x.trace) body=collaborationView(x.trace);
+    else {
+      const steps=x.businessContext?.nextSteps || ex?.taskPlan || [];
+      body=`<div class="tab-heading"><h3>${ex?'预期流程 · 非实际执行':'协作记录'}</h3><span class="muted">${steps.length} 步</span></div><ol class="timeline">${steps.map(s=>`<li><span class="timeline-dot"></span>${typeof s==='string'?`<strong>${esc(s)}</strong>`:`<strong>${esc(s.agent || s.name || 'Agent 协作记录')}</strong><pre>${esc(JSON.stringify(s,null,2))}</pre>`}</li>`).join('')}</ol>${!steps.length?empty(live?'暂无执行轨迹':'选择后端数据查看协作轨迹',live?'连接后端并产生告警后，这里展示实际 Agent 步骤。':'演练样本不含真实的 Agent 运行记录。'):''}`;
+    }
   } else if(state.tab==='notes') {
     const notes=state.notes.get(`${scope()}:${x.id}`);
     body=`<div class="tab-heading"><h3>处置记录</h3><span class="muted">${live?'后端审计记录':'本页临时记录'}</span></div>${notes?.loading?'<div class="skeleton"><div></div><div></div></div>':notes?.error?`<p class="error-text">${esc(notes.error)}</p><button data-action="reload-notes">重试</button>`:(notes?.rows || []).map(n=>`<article class="note"><div><strong>${esc(n.actor)}</strong><span>${esc(time(n.createdAt))}</span></div><p>${esc(n.note)}</p></article>`).join('') || '<div class="muted no-notes">尚无处置记录</div>'}<form id="noteForm"><label for="noteText">补充排查发现或交接信息</label><textarea id="noteText" rows="3" required ${disabled?'disabled':''}></textarea><button class="primary" ${disabled?'disabled':''}>${icon('plus')}添加记录</button></form>`;
   } else body=`<div class="tab-heading"><h3>原始数据</h3><button data-action="export" title="下载当前样本 JSON">${icon('download')}JSON</button></div><pre class="json">${esc(JSON.stringify(x,null,2))}</pre>`;
   $('detail').innerHTML=`<div class="detail-fixed"><div class="detail-kicker"><button class="icon-button mobile-back" data-action="back" aria-label="返回列表">${icon('arrow-left')}</button><span>${esc(x.scenario ? `场景 ${String(x.scenario).padStart(2,'0')} · ${variantName(x.variant)}` : live ? `告警编号 ${x.id}` : '手动录入告警')}</span><span class="detail-origin">${live?'后端告警':'模拟样本'}</span><button class="icon-button expand" data-action="expand" title="${state.expanded?'恢复分栏':'展开详情'}" aria-label="${state.expanded?'恢复分栏':'展开详情'}">${icon(state.expanded?'minimize-2':'maximize-2')}</button></div><h2>${esc(a.title)}</h2><div class="detail-meta">${badge(a.severity)}${badge(x.status)}<span>${esc(TYPE[a.alertType.toUpperCase()] || a.alertType)} / ${esc(a.alertType.toUpperCase())}</span></div><div class="detail-actions">${dataset?`<button class="primary" data-action="load">${icon('corner-down-left')}载入演练工作台</button>`:`<button class="primary" data-action="ack" ${disabled||x.status==='ACKNOWLEDGED'?'disabled':''}>${icon('user-check')}确认接手</button><button data-action="resolve" ${disabled?'disabled':''}>${icon('circle-check')}关闭事件</button>`}<button class="icon-button" data-action="export" title="下载当前案例" aria-label="下载当前案例">${icon('download')}</button></div><p class="action-reason">${reason}</p>${!live&&x.scenario?`<label class="variant-label">演练情况<select id="variant" aria-label="回放变体选择">${state.dataset.filter(v=>v.scenario===x.scenario).map(v=>`<option value="${esc(v.id)}" ${v.id===x.id?'selected':''}>${esc(variantName(v.variant))}</option>`).join('')}</select></label>`:''}<div class="detail-tabs" role="tablist">${[['overview','研判概览'],['evidence','证据'],['flow','协作记录'],['notes','处置记录'],['json','原始数据']].map(([k,label])=>`<button role="tab" aria-selected="${state.tab===k}" data-tab="${k}" class="${state.tab===k?'active':''}">${label}</button>`).join('')}</div></div><div class="detail-body" role="tabpanel">${body}</div>`;
+  icons();
+}
+
+function renderChatView() {
+  $('chatPane').hidden = false;
+  document.querySelector('.content').hidden = true;
+  $('stats').hidden = true;
+  $('pageTitle').textContent = 'AI 对话';
+  $('breadcrumb').textContent = 'AI 对话';
+  $('pageSubtitle').textContent = '用自然语言描述故障现象，后端按告警链路协作并流式回答。';
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
   icons();
 }
