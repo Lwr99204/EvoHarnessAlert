@@ -59,6 +59,14 @@ class UserAccount(Base):
         default="ROLE_ADMIN",
     )
 
+    # 所属租户。用于把登录态和数据行绑定起来：非管理员只能读写本租户数据。
+    # 历史账号没有该字段时由 tenancy.user_tenant() 回落到 default。
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        default="default",
+        index=True,
+    )
+
     # 用户创建时间。
     created_at: Mapped[datetime] = mapped_column(
         DateTime,

@@ -194,8 +194,8 @@ class TestMultiTenantIsolation:
         assert len(matching) == 1
         assert matching[0]["tenantId"] == "tenant-DTO"
 
-    def test_no_tenant_filter_returns_all(self):
-        """不传 tenant_id 参数时返回所有租户的数据。"""
+    def test_no_tenant_filter_returns_own_tenant_only(self):
+        """不传 tenant_id 时只返回本租户数据——管理员也一样，跨租户必须显式传参。"""
         client, _ = _make_client()
         client.post("/api/alerts/webhook", json={
             "source": "webhook", "title": "all-filter-A",
@@ -207,10 +207,14 @@ class TestMultiTenantIsolation:
             "severity": "P2", "alertType": "PROBLEM",
             "labels": {}, "tenantId": "tenant-ALL-B",
         })
-        all_alerts = client.get("/api/admin/alerts", headers=_admin_headers()).json()
-        titles = [a["title"] for a in all_alerts]
-        assert "all-filter-A" in titles
-        assert "all-filter-B" in titles
+        own_alerts = client.get("/api/admin/alerts", headers=_admin_headers()).json()
+        titles = [a["title"] for a in own_alerts]
+        assert "all-filter-A" not in titles
+        assert "all-filter-B" not in titles
+
+        everything = client.get("/api/admin/alerts", headers=_admin_headers(), params={"tenant_id": "*"}).json()
+        all_titles = {a["title"] for a in everything}
+        assert {"all-filter-A", "all-filter-B"} <= all_titles
 
     def test_empty_tenant_id_defaults_to_default(self):
         """空字符串 tenantId 应回退到 'default'。"""

@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 377 passed / 3 skipped | harness 8/8 PASS
+> 基线：pytest 396 passed / 3 skipped | harness 9/9 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -22,7 +22,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 # 验证基线
 .venv\Scripts\python.exe -m compileall app scripts tests -q
-.venv\Scripts\python.exe -m pytest -q          # 期望 377 passed, 3 skipped
+.venv\Scripts\python.exe -m pytest -q          # 期望 396 passed, 3 skipped
 .venv\Scripts\python.exe -m app.harness.runner  # 期望 8/8 PASS
 ```
 
@@ -78,7 +78,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | 1 | Docker Compose 集成验收 | ✅ 完成 | Dockerfile HEALTHCHECK + compose Redis healthcheck + harness 套件（8/8 PASS） |
 | 2 | SMTP 通知真实发送 | ✅ 完成 | tools.py + test_queue_notifications.py（3 new SMTP tests，共 17 tests） |
 | 3 | Prometheus metrics 端点 | ✅ 完成 | routes.py GET /metrics + test_prometheus_metrics.py（9 tests） |
-| 4 | 多租户 tenant_id 隔离 | ⚠️ 部分完成 | 已按租户打标与过滤，但 `UserAccount` 无 tenant 绑定、不传 `?tenant_id=` 仍返回全量，属「打标签」而非真隔离（见阶段 5） |
+| 4 | 多租户 tenant_id 隔离 | ✅ 完成 | 账号绑定租户 + 查询按身份收敛 + 越权 403/404（见阶段 5 第 4 项） |
 
 ### 阶段 5：把「声称的能力」接到主链路上（2026-12-02 评审发现）
 
@@ -87,7 +87,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | 1 | 自主 Agent 接线（Context/Response/Safety 跑在 webhook 链路上） | ✅ 完成 | `AlertIngestService._collaborate()` + `run_autonomous_turn()` + `test_autonomous_wiring.py` |
 | 2 | RAG 真实进入证据链（不再由 `KnowledgeAgent 完成` 假装） | ✅ 完成 | `alerting.py` 证据合并 + `handling_steps()` 按真实召回标记 |
 | 3 | 安全门控作用于模型生成内容 | ✅ 完成 | `coordinator.review_agent_output()` 抽为纯函数，两条链路共用 |
-| 4 | 租户真隔离（身份绑定租户 + 越权拒绝） | ⬜ 待做 | 需 `UserAccount.tenant_id`、登录态注入租户、查询强制过滤 |
+| 4 | 租户真隔离（身份绑定租户 + 越权拒绝） | ✅ 完成 | `UserAccount.tenant_id` + `app/core/tenancy.py`；默认只看本租户，管理员显式 `?tenant_id=<租户>`/`*` 跨租户；读接口登录即可、写接口仍限管理员且跨租户按 404；历史 `viewer` 管理员角色由数据修复收回 |
 | 5 | `tenant_id` 迁移（老库升级补列） | ✅ 完成 | `app/core/schema_migrations.py` 幂等 DDL，启动时补列 + 补索引；用旧数据卷实测通过 |
 
 ## 已完成改动记录
@@ -127,6 +127,8 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | `d50521b` | `app/static/admin.js` 全量 HTML 转义（存储型 XSS），投递改走 `/api/admin/alerts/ingest` |
 | `21af767` | `test_vector_store.py` 加 `requires_chroma` 跳过、`requirements.txt` 放宽 chromadb 版本（Windows/py3.12 无 0.5.23 依赖 wheel） |
 | `3e4732c` | 主链路接入自主 Agent 协作，RAG 证据与安全门控生效（见阶段 5） |
+| `af46450` | 老库启动自动补 `tenant_id` 列（幂等 DDL，不引 Alembic） |
+| 待填 | 多租户真隔离 + 历史 `viewer` 角色数据修复 |
 
 ### 2026-12-02：主链路接线的实现要点
 

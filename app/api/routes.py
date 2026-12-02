@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.ingest_auth import require_ingest_auth
 from app.core.security import current_user, require_admin
+from app.core.tenancy import incident_in_scope, tenant_scope
 from app.models.entities import AlertEvent, DeadLetterRecord, Incident, NotificationRecord, ToolJob, UserAccount
 from app.schemas.dtos import AckRequest, AlertIngestResponse, AlertWebhookRequest, ChatRequest, IncidentNoteRequest, KnowledgeIngestRequest, KnowledgeIngestResponse, ResolveRequest, authority
 from app.services.alerting import AlertIngestService, IncidentService
@@ -95,26 +96,27 @@ def chat_stream(request: ChatRequest, user: Annotated[UserAccount, Depends(curre
 
 @router.get("/api/admin/alerts")
 def admin_alerts(
-    _: Annotated[UserAccount, Depends(require_admin)],
+    user: Annotated[UserAccount, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
     tenant_id: str | None = None,
 ):
-    """管理员查询告警列表，可通过 ?tenant_id=xxx 按租户过滤。"""
-    return ReportService(db).alerts(tenant_id=tenant_id)
+    """查询告警列表：默认只返回本租户；管理员可传 ?tenant_id=<其它租户> 或 * 跨租户。"""
+    return ReportService(db).alerts(tenant_id=tenant_scope(user, tenant_id))
 
 
 @router.get("/api/admin/incidents")
 def admin_incidents(
-    _: Annotated[UserAccount, Depends(require_admin)],
+    user: Annotated[UserAccount, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
     tenant_id: str | None = None,
 ):
-    """管理员查询事件列表，可通过 ?tenant_id=xxx 按租户过滤。"""
-    return ReportService(db).incidents(tenant_id=tenant_id)
+    """查询事件列表：默认只返回本租户；管理员可传 ?tenant_id=<其它租户> 或 * 跨租户。"""
+    return ReportService(db).incidents(tenant_id=tenant_scope(user, tenant_id))
 
 
 @router.post("/api/admin/incidents/{incident_id}/ack")
-def ack_incident(incident_id: int, request: AckRequest, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+def ack_incident(incident_id: int, request: AckRequest, user: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+    incident_in_scope(db, user, incident_id)
     try:
         return ReportService(db)._incident(IncidentService(db).acknowledge(incident_id, request.actor, request.note))
     except ValueError as exc:
@@ -122,7 +124,8 @@ def ack_incident(incident_id: int, request: AckRequest, _: Annotated[UserAccount
 
 
 @router.post("/api/admin/incidents/{incident_id}/resolve")
-def resolve_incident(incident_id: int, request: ResolveRequest, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+def resolve_incident(incident_id: int, request: ResolveRequest, user: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+    incident_in_scope(db, user, incident_id)
     try:
         return ReportService(db)._incident(IncidentService(db).resolve(incident_id, request.actor, request.note))
     except ValueError as exc:
@@ -130,7 +133,8 @@ def resolve_incident(incident_id: int, request: ResolveRequest, _: Annotated[Use
 
 
 @router.post("/api/admin/incidents/{incident_id}/notes")
-def add_incident_note(incident_id: int, request: IncidentNoteRequest, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+def add_incident_note(incident_id: int, request: IncidentNoteRequest, user: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+    incident_in_scope(db, user, incident_id)
     try:
         row = IncidentService(db).add_note(incident_id, request.actor, request.note)
         return {"id": row.id, "incidentId": row.incident_id, "actor": row.actor, "note": row.note, "createdAt": row.created_at}
@@ -139,7 +143,8 @@ def add_incident_note(incident_id: int, request: IncidentNoteRequest, _: Annotat
 
 
 @router.get("/api/admin/incidents/{incident_id}/notes")
-def incident_notes(incident_id: int, _: Annotated[UserAccount, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]):
+def incident_notes(incident_id: int, user: Annotated[UserAccount, Depends(current_user)], db: Annotated[Session, Depends(get_db)]):
+    incident_in_scope(db, user, incident_id)
     return ReportService(db).incident_notes(incident_id)
 
 

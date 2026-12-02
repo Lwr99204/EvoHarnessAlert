@@ -69,3 +69,50 @@ def test_custom_modification_is_applied_once(tmp_path):
     assert first == ["ALTER TABLE demo ADD COLUMN trace_id"]
     assert second == []
     assert "trace_id" in {item["name"] for item in inspect(engine).get_columns("demo")}
+
+
+def _accounts_engine(path):
+    """只建 user_accounts 表，模拟「已经播种过账号」的历史库。"""
+
+    import app.models.entities  # noqa: F401  注册表结构
+    from app.core.database import Base
+
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.tables["user_accounts"].create(bind=engine)
+    return engine
+
+
+def test_legacy_viewer_admin_role_is_demoted(tmp_path):
+    """历史库里 viewer 仍是 ROLE_ADMIN，数据修复必须把它收回 ROLE_VIEWER。"""
+
+    engine = _accounts_engine(tmp_path / "legacy.sqlite3")
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO user_accounts (username, display_name, password_hash, roles_csv, tenant_id, created_at) VALUES ('admin','管理员','x','ROLE_ADMIN','default',CURRENT_TIMESTAMP)"))
+        connection.execute(text("INSERT INTO user_accounts (username, display_name, password_hash, roles_csv, tenant_id, created_at) VALUES ('viewer','值班员','x','ROLE_ADMIN','default',CURRENT_TIMESTAMP)"))
+
+    applied = apply_pending_migrations(engine)
+
+    assert any("viewer 种子账号去管理员角色" in item for item in applied)
+    with engine.begin() as connection:
+        roles = dict(connection.execute(text("SELECT username, roles_csv FROM user_accounts")).all())
+    assert roles["viewer"] == "ROLE_VIEWER"
+    assert roles["admin"] == "ROLE_ADMIN"
+
+
+def test_data_fix_is_idempotent(tmp_path):
+    """第二次执行不应再改到任何行。"""
+
+    engine = _accounts_engine(tmp_path / "legacy2.sqlite3")
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO user_accounts (username, display_name, password_hash, roles_csv, tenant_id, created_at) VALUES ('viewer','值班员','x','ROLE_ADMIN','default',CURRENT_TIMESTAMP)"))
+
+    assert any("viewer" in item for item in apply_pending_migrations(engine))
+    assert apply_pending_migrations(engine) == []
+
+
+def test_data_fix_skipped_when_table_missing(tmp_path):
+    """老库里连账号表都没有时不应报错。"""
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'empty.sqlite3'}")
+
+    assert apply_pending_migrations(engine) == []
