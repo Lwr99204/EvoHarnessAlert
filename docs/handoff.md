@@ -1,7 +1,7 @@
 # EvoHarnessAlert 开发交接文档
 
 > 最后更新：2026-12-02
-> 基线：pytest 409 passed / 3 skipped | harness 9/9 PASS
+> 基线：pytest 411 passed / 3 skipped | harness 9/9 PASS
 > 分支：`main` = 原 `origin/master`(11f57fd) + 鉴权移植 + XSS 修复 + chromadb 兼容 + 主链路接线
 > Python：3.12（uv venv `.venv/`）| Windows 兼容
 
@@ -22,7 +22,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 
 # 验证基线
 .venv\Scripts\python.exe -m compileall app scripts tests -q
-.venv\Scripts\python.exe -m pytest -q          # 期望 396 passed, 3 skipped
+.venv\Scripts\python.exe -m pytest -q          # 期望 411 passed, 3 skipped
 .venv\Scripts\python.exe -m app.harness.runner  # 期望 8/8 PASS
 ```
 
@@ -133,7 +133,8 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | `95a4f81` | 租户真隔离：账号绑定租户，读按身份收敛、写越权 403/404 |
 | `2c7f856` | README 补多租户与权限说明 |
 | `c28dc74` | checkpoint 断点续跑 + 崩溃自动重试 + 管理端重研判入口 |
-| 本条 | 对话链路 RAG 接线（`chat_rag_enabled` 开关，6 个用例） |
+| `d89b84f` | 对话链路 RAG 接线（`chat_rag_enabled` 开关，6 个用例） |
+| 本条 | 真模型接入可用性：`AI_TIMEOUT_SECONDS` 可配、提示词回落到候选方案、SafetyAgent 不再审"提示方案"、`rounds` 改真实轮次 |
 
 ### 2026-12-02：主链路接线的实现要点
 

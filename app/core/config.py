@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     agent_runtime_max_retries: int = 1  # 协作崩溃后的自动重试次数（带断点续跑）
     ai_provider: str = "mock"
     ai_temperature: float = 0.2
-    ai_max_tokens: int = 512
+    ai_max_tokens: int = 512  # 单次生成上限；推理型模型（qwen3.x / deepseek 等）建议 1024 以上
+    ai_timeout_seconds: float = 60.0  # 单次模型调用超时；推理型模型常需要 120-180 秒
     ai_trust_env: bool = True
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "evoharness-alert-qwen2.5-7b:latest"

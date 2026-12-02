@@ -81,9 +81,50 @@ def test_webhook_ingest_records_real_collaboration(tmp_path: Path) -> None:
 
     owners = {step["agent"] for step in collaboration["steps"]}
     assert {"AlertContextAgent", "AlertResponseAgent", "AlertSafetyAgent"} <= owners
+    # 轮次是黑板循环次数（受 agent_runtime_max_steps=8 约束），不是事件数；
+    # 正常情况一次审查即通过，不应被反复退回而标记为"降级采纳"
+    assert 1 <= collaboration["rounds"] <= 8
+    assert collaboration["degraded"] is False
 
     steps = json.loads(trace.agent_steps_json)
     assert any(step.get("agent") == "AlertContextAgent" for step in steps)
+
+
+def test_real_provider_gets_collaboration_prompt(tmp_path: Path, monkeypatch) -> None:
+    """真模型链路：采纳产物是 safety_review 时，也要把协作组装的提示词喂给模型。
+
+    回归点：accepted_artifact 若是 safety_review（payload 里没有 messages），
+    早期实现会让提示词静默回落到模板，协作产出的证据/记忆就白跑了。
+    """
+    captured: dict[str, object] = {}
+
+    class _FakeAiClient:
+        def __init__(self, settings) -> None:
+            self.settings = settings
+
+        def complete(self, messages):
+            captured["messages"] = messages
+            return json.dumps(
+                {
+                    "summary": "库存服务 5xx 升高，疑似下游数据库连接池耗尽。",
+                    "impact": "下单与履约查询受影响，需尽快确认。",
+                    "rootCauseHint": "待验证：stock-db 查询变慢导致连接池占满。",
+                    "runbookHint": "先扩容连接池并回滚最近发布，再观察 5xx 比例。",
+                }
+            )
+
+    from app.services import alerting as alerting_module
+
+    monkeypatch.setattr(alerting_module, "AiClient", _FakeAiClient)
+    db = _db(tmp_path, "real-provider.sqlite3")
+    service = AlertIngestService(db, _settings(ai_provider="openai", openai_model="qwen3.8-max"))
+    service.ingest_webhook(_request("库存服务大量 504"))
+
+    assessment = json.loads(_trace(db).assessment_json)
+    assert assessment["modelStatus"] == "SUCCESS"
+    assert assessment["promptSource"] == "autonomous", "协作跑完却用模板提示词 = 白跑"
+    messages = captured.get("messages") or []
+    assert messages and "Runbook" in messages[0].content
 
 
 def test_rules_mode_keeps_legacy_behaviour(tmp_path: Path) -> None:

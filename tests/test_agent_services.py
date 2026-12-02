@@ -257,6 +257,48 @@ def test_safety_agent_blocks_sensitive_content(settings):
     assert "敏感凭据" in review.payload["reason"]
 
 
+def test_safety_agent_passes_prompt_plan_without_mitigation_words(settings):
+    """messages 形态是"给模型用的提示方案"，不是最终答案：
+
+    这类候选不应因缺少止血建议被反复退回（否则 Coordinator 会空转到预算耗尽、
+    并把模型输出误标为"降级采纳"）；止血与危险动作由模型输出后的门控负责。
+    敏感凭据检查仍然生效。
+    """
+    from app.agents.autonomous import AgentPrivateMemory, AgentRuntimeServices, AlertSafetyAgent
+    from app.agents.registry import AgentCapability
+    from app.agents.events import AgentArtifact, AgentTask, CollaborationBlackboard, TaskPriority
+    from app.schemas.dtos import AiMessage
+    from app.services.agent_models import AgentModelRegistry
+    from app.services.memory import RedisShortTermMemoryStore
+
+    services = AgentRuntimeServices(
+        settings=settings,
+        model_registry=AgentModelRegistry(settings),
+        memory=RedisShortTermMemoryStore(settings),
+        private_memory=AgentPrivateMemory(settings),
+        knowledge=None,
+        session_id="safety-plan-pytest",
+    )
+    task = AgentTask(id="t-plan", title="审查", required_capabilities=frozenset({AgentCapability.SAFETY.value}), priority=TaskPriority.HIGH)
+    board = CollaborationBlackboard(turn_id="t-plan", model_input="x", user_input="x").add_task(task)
+    board = board.add_artifact(AgentArtifact(id="root", owner="AlertCoordinatorAgent", kind="intent", payload={"intent": "ALERT"}))
+    board = board.add_artifact(AgentArtifact(id="risk", owner="AlertCoordinatorAgent", kind="risk", payload={"priority": "P1"}))
+    proposal = AgentArtifact(
+        id="prop-plan",
+        owner="AlertResponseAgent",
+        kind="response_proposal",
+        payload={"messages": [AiMessage(role="user", content="请根据告警原文给出 P1 研判")], "mode": "assessment"},
+        task_id=task.id,
+    )
+    board = board.add_artifact(proposal)
+
+    result = AlertSafetyAgent(services).act(task, board)
+    review = result.artifacts[0]
+    assert review.kind == "safety_review"
+    assert review.payload["approved"] is True
+    assert review.payload["severity"] == "P1"
+
+
 # ---------------------------------------------------------------- 阶段2-4：SSE 流式对话 trace 事件
 
 def test_chat_stream_emits_trace_event_with_metadata(db, settings):

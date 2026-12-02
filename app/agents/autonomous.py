@@ -331,7 +331,11 @@ class AlertSafetyAgent(BaseAutonomousAgent):
             approved = False
             reasons.append("候选方案包含疑似敏感凭据（token/password），必须移除后再审")
         severity = str(_risk_priority(board))
-        if severity in {"P0", "P1"} and not any(word in combined for word in _MITIGATION_WORDS):
+        # messages 形态是"给模型用的提示方案"，不是给人看的最终答案：
+        # 止血建议是否齐备应在模型输出后再审（见 AlertIngestService._assessment 的
+        # review_agent_output 门控），否则同一候选会被反复退回、空转到预算耗尽。
+        is_prompt_plan = bool(messages) and not response.payload.get("content")
+        if severity in {"P0", "P1"} and not is_prompt_plan and not any(word in combined for word in _MITIGATION_WORDS):
             approved = False
             reasons.append("P0/P1 研判必须包含止血/处置建议，当前只有现象描述")
         payload = {

@@ -19,6 +19,9 @@ class PromptTemplates:
 class AiClient:
     # AI 客户端：按配置 provider 分发到 ollama / openai / mock
     def __init__(self, settings: Settings): self.settings = settings
+    def _timeout(self) -> float:
+        # 模型调用超时统一读配置，避免把推理型模型卡死在固定 60 秒上
+        return float(getattr(self.settings, "ai_timeout_seconds", 60.0))
     def complete(self, messages: list[AiMessage]) -> str:
         provider = self.settings.ai_provider.lower()  # 取 provider 并转小写
         if provider == "ollama": return self._ollama(messages)  # 本地 Ollama
@@ -29,7 +32,7 @@ class AiClient:
         for chunk in split_text(self.complete(messages), 24): yield chunk
     def _ollama(self, messages: list[AiMessage]) -> str:
         # 调用本地 Ollama 的 /api/chat 接口
-        response = httpx.post(f"{self.settings.ollama_base_url}/api/chat", json={"model": self.settings.ollama_model, "messages": [m.model_dump() for m in messages], "stream": False}, timeout=60); response.raise_for_status(); return response.json()["message"]["content"]
+        response = httpx.post(f"{self.settings.ollama_base_url}/api/chat", json={"model": self.settings.ollama_model, "messages": [m.model_dump() for m in messages], "stream": False}, timeout=self._timeout()); response.raise_for_status(); return response.json()["message"]["content"]
     def _openai(self, messages: list[AiMessage]) -> str:
         headers = {**self.settings.openai_extra_headers, "Authorization": f"Bearer {self.settings.openai_api_key}"}
         base = self.settings.openai_base_url.rstrip("/")
@@ -40,7 +43,7 @@ class AiClient:
                 f"{base}/responses", headers=headers,
                 json={"model": self.settings.openai_model, "input": [{"role": m.role, "content": [{"type": "input_text", "text": m.content}]} for m in messages],
                       "max_output_tokens": self.settings.ai_max_tokens, "stream": False, "store": False},
-                timeout=60, trust_env=self.settings.ai_trust_env,
+                timeout=self._timeout(), trust_env=self.settings.ai_trust_env,
             )
             response.raise_for_status()
             data = response.json()
@@ -53,10 +56,10 @@ class AiClient:
                 raise ValueError("Model returned empty text")
             return text
         # 调用 OpenAI 兼容的 /chat/completions 接口（可指向 Moonshot/Kimi 等）
-        response = httpx.post(f"{self.settings.openai_base_url}/chat/completions", headers={"Authorization": f"Bearer {self.settings.openai_api_key}"}, json={"model": self.settings.openai_model, "messages": [m.model_dump() for m in messages], "temperature": self.settings.ai_temperature, "max_tokens": self.settings.ai_max_tokens}, timeout=60); response.raise_for_status(); return response.json()["choices"][0]["message"]["content"]
+        response = httpx.post(f"{self.settings.openai_base_url}/chat/completions", headers={"Authorization": f"Bearer {self.settings.openai_api_key}"}, json={"model": self.settings.openai_model, "messages": [m.model_dump() for m in messages], "temperature": self.settings.ai_temperature, "max_tokens": self.settings.ai_max_tokens}, timeout=self._timeout()); response.raise_for_status(); return response.json()["choices"][0]["message"]["content"]
     def _responses_stream(self, messages, base, headers) -> str:
         chunks = []
-        with httpx.Client(timeout=60, trust_env=self.settings.ai_trust_env) as client:
+        with httpx.Client(timeout=self._timeout(), trust_env=self.settings.ai_trust_env) as client:
             with client.stream("POST", f"{base}/responses", headers=headers, json={
                 "model": self.settings.openai_model,
                 "input": [{"role": m.role, "content": [{"type": "input_text", "text": m.content}]} for m in messages],

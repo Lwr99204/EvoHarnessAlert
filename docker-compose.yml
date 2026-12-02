@@ -46,6 +46,12 @@ services:
       AI_PROVIDER: ${AI_PROVIDER:-mock}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-evoharness-alert-qwen2.5-7b:latest}
+      # OpenAI 兼容网关（阿里云百炼 MaaS / Moonshot / vLLM 等）：与 Ollama 二选一
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_WIRE_API: ${OPENAI_WIRE_API:-chat_completions}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-512}
       DATABASE_URL: mysql+pymysql://evoalert:evoalert@mysql:3306/evoharness_alert?charset=utf8mb4
       REDIS_URL: redis://redis:6379/0
       KNOWLEDGE_VECTOR_ENABLED: ${KNOWLEDGE_VECTOR_ENABLED:-false}

@@ -198,7 +198,10 @@ class AlertIngestService:
             for item in knowledge
         ]
         accepted_artifact = board.accepted_artifact()
-        response = accepted_artifact or board.latest_artifact("response_proposal")
+        # 采纳的可能是 safety_review（不含 messages），此时提示词要回落到候选方案本身
+        response = accepted_artifact
+        if response is None or not response.payload.get("messages"):
+            response = board.latest_artifact("response_proposal")
         messages = list((response.payload.get("messages") if response else None) or [])
         review_artifact = board.latest_artifact("safety_review") or board.latest_artifact("critique")
         review = dict(review_artifact.payload) if review_artifact else {}
@@ -221,7 +224,7 @@ class AlertIngestService:
             evidence=evidence,
             steps=steps,
             review=review,
-            rounds=len(board.events),
+            rounds=rounds_seen["n"],  # 轮次计数，不是事件数（事件数会被误读成跑了很多轮）
             accepted=accepted_artifact is not None,
             degraded=accepted_artifact is not None and not bool(review.get("approved", True)),
             error="",

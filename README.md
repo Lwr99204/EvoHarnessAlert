@@ -303,6 +303,11 @@ viewer / viewer123
 | `AI_PROVIDER`                       | 大模型供应商             | `mock`，可切换 `ollama` 或 `openai`                              |
 | `OLLAMA_MODEL`                      | 本地模型名               | `evoharness-alert-qwen2.5-7b:latest`                                 |
 | `OPENAI_MODEL`                      | OpenAI-compatible 模型名 | `gpt-4o-mini`                                                        |
+| `OPENAI_BASE_URL`                    | 兼容网关地址             | `https://api.openai.com/v1`                                     |
+| `OPENAI_API_KEY`                     | 兼容网关密钥             | 空（`AI_PROVIDER=openai` 时必填）                                 |
+| `OPENAI_WIRE_API`                    | 请求形态                 | `chat_completions`，亦可设 `responses`                            |
+| `AI_MAX_TOKENS`                      | 单次生成上限             | 512；推理型模型建议 1024 以上                                      |
+| `AI_TIMEOUT_SECONDS`                 | 单次模型调用超时         | 60；推理型模型建议 120-180                                          |
 | `KNOWLEDGE_CHUNK_SIZE`              | 知识库切片长度           | 512 字符                                                               |
 | `KNOWLEDGE_CHUNK_OVERLAP`           | 切片重叠长度             | 64 字符                                                                |
 | `REDIS_MEMORY_TTL_SECONDS`          | Redis 短期记忆过期时间   | 86400 秒，即 1 天                                                      |
@@ -1308,6 +1313,23 @@ OPENAI_BASE_URL=https://api.moonshot.cn/v1
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=kimi-k2-0905-preview
 ```
+
+同一套配置可直接接阿里云百炼的 OpenAI 兼容网关（`/compatible-mode/v1`），仓库自带的 `docker-compose.yml` 会把 `OPENAI_*` 原样注入容器：
+
+```
+AI_PROVIDER=openai
+OPENAI_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+OPENAI_API_KEY=<你的 key>
+OPENAI_MODEL=qwen3.8-max
+AI_MAX_TOKENS=1024
+AI_TIMEOUT_SECONDS=180
+```
+
+注意三点：
+
+- 模型名以该网关 `/models` 返回的 `id` 为准（如 `qwen3.8-max` / `qwen3.7-plus` / `deepseek-v4.1-flash`），写错会得到 `model_not_found`。
+- 推理型模型（qwen3.x、deepseek-v4 系列）会先输出 `reasoning_content` 再给正文；`max_tokens` 给小了正文可能是空串，因此默认 `AI_MAX_TOKENS` 建议不低于 1024。
+- 一次 P0 研判（含 RAG + 协作 + 模型）实测约 35 秒；`AI_TIMEOUT_SECONDS` 留到 180 可避免在长推理上误判为 `FALLBACK`。
 
 ### 22.2 大窗口下怎么放开
 
