@@ -1,16 +1,24 @@
+import logging
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import Base, engine
+from app.core.schema_migrations import apply_pending_migrations
 from app.core.security import hash_password
 from app.models.entities import AlertSource, UserAccount
 from app.services.knowledge import KnowledgeService
 
 
+logger = logging.getLogger(__name__)
+
+
 def create_schema() -> None:
     Base.metadata.create_all(bind=engine)
+    applied = apply_pending_migrations(engine)
+    if applied:
+        logger.warning("对已存在的库执行了 %d 条结构补丁：%s", len(applied), "; ".join(applied))
 
 
 def seed_data(db: Session) -> None:

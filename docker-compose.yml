@@ -1,3 +1,7 @@
+# 项目名固定：目录名含中文时 compose 会推导出 evoharnessalert--，
+# 与历史容器/数据卷（evoharness-alert_*）对不上，会起出第二套栈抢端口。
+name: evoharness-alert
+
 services:
   mysql:
     image: mysql:8.0

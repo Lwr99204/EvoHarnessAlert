@@ -40,6 +40,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
   轨迹里出现的知识条目必须是 `KnowledgeService.retrieve()` 实际召回的结果；`rules` 模式仅用于排障基线
 - 安全门控必须作用于模型**生成的内容**，不能只审模板文案；被拦下的内容不得写进值班摘要
 - Redis 不可用时记忆层必须熔断降级（connect_timeout 0.5s + 30s 熔断窗口），不允许把接入耗时拖到秒级
+- 结构变更不引 Alembic：新列写进 `app/core/schema_migrations.py:MODIFICATIONS`，只追加不改历史；启动时对老库补列，重复执行无副作用
 
 ## 待办路线
 
@@ -87,7 +88,7 @@ $env:TEMP = $env:TMPDIR; $env:TMP = $env:TMPDIR
 | 2 | RAG 真实进入证据链（不再由 `KnowledgeAgent 完成` 假装） | ✅ 完成 | `alerting.py` 证据合并 + `handling_steps()` 按真实召回标记 |
 | 3 | 安全门控作用于模型生成内容 | ✅ 完成 | `coordinator.review_agent_output()` 抽为纯函数，两条链路共用 |
 | 4 | 租户真隔离（身份绑定租户 + 越权拒绝） | ⬜ 待做 | 需 `UserAccount.tenant_id`、登录态注入租户、查询强制过滤 |
-| 5 | `tenant_id` 迁移脚本（现靠 `create_all`，老库升级会报列不存在） | ⬜ 待做 | 需 Alembic 或幂等 DDL |
+| 5 | `tenant_id` 迁移（老库升级补列） | ✅ 完成 | `app/core/schema_migrations.py` 幂等 DDL，启动时补列 + 补索引；用旧数据卷实测通过 |
 
 ## 已完成改动记录
 
